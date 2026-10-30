@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261030">
 </head>
 <body>
 
@@ -99,15 +99,8 @@
           <div class="delta-display" id="deltaDisplay">—</div>
         </div>
       </div>
-      <div class="dry-weight-note">🎯 Dry weight target: <strong>126–129 lb</strong> · Contact ACHD if AM weight up ≥2 lb</div>
+      <div class="dry-weight-note" id="dryWeightNote">🎯 No dry weight target set yet</div>
 
-      <!-- Data import buttons -->
-      <div class="import-btns">
-        <button id="importHistoryBtn" onclick="runBuiltInImport()" class="import-btn">♥ Load weight history (Sep 2024 – Apr 2025)</button>
-        <button id="importTripBtn" onclick="runTripImport()" class="import-btn">✈️ Load 2025 Savannah / Charleston trip (Apr 2–8)</button>
-        <button id="importRecoveredBtn" onclick="runRecoveredImport()" class="import-btn">📋 Load recovered daily logs (Jan–Mar 2025)</button>
-        <button id="importTrip2026Btn" onclick="runTrip2026Import()" class="import-btn">✈️ Load 2026 Southeast trip (Apr 2–7)</button>
-      </div>
 
       <!-- Weight Chart -->
       <div class="trend-wrap">
@@ -125,7 +118,7 @@
           <canvas id="weightChart" height="180"></canvas>
           <div class="no-data-msg" id="noDataMsg">Log weight on a few days to see your trend.</div>
         </div>
-        <div class="dry-target-note"><span></span> 126–129 lb target zone shown</div>
+        <div class="dry-target-note" id="dryTargetNote"><span></span> Set a target in your profile to show the zone</div>
       </div>
     </div>
 
@@ -396,19 +389,45 @@
         <span class="section-title-left">💾 Data Backup &amp; Restore</span>
       </div>
       <p style="font-size:12.5px;color:var(--text2);margin-bottom:12px;line-height:1.6;">
-        Export all your logged data to a JSON file and save it to iCloud Drive or Files. 
-        If you ever lose data, import the file to restore everything instantly.
+        Export everything (days, favorites and your profile) to a file and save it to iCloud Drive.
         <strong style="color:var(--alert);"> Back up before deleting the app from your home screen.</strong>
       </p>
+      <div id="backupStatus" style="font-size:12px;color:var(--text2);line-height:1.6;margin-bottom:12px;"></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
-        <button onclick="exportBackup()" style="background:var(--primary);color:white;border:none;border-radius:var(--radius-sm);padding:12px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;">
-          📥 Export backup (.json)
-        </button>
-        <label style="background:var(--surface);color:var(--primary);border:1.5px solid var(--primary);border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;box-sizing:border-box;">
-          📤 Restore from backup
-          <input type="file" accept=".json" style="display:none;" onchange="importBackup(this)">
+        <button onclick="exportBackup()" style="background:var(--primary);color:white;border:none;border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;">📥 Export backup (.json)</button>
+        <label style="background:var(--surface);color:var(--primary);border:1.5px solid var(--primary);border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;">➕ Merge from backup (adds what's missing, changes nothing)
+          <input type="file" accept=".json,application/json" style="display:none;" onchange="mergeBackup(this)">
         </label>
+        <label style="background:var(--surface);color:var(--primary);border:1.5px solid var(--primary);border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;">📤 Replace with backup (undo available)
+          <input type="file" accept=".json,application/json" style="display:none;" onchange="replaceBackup(this)">
+        </label>
+        <button id="undoRestoreBtn" onclick="undoLastRestore()" style="background:transparent;color:var(--text2);border:1px dashed var(--border-strong,#d9c7c1);border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;font-weight:500;display:none;">↩︎ Undo last restore</button>
+        <button id="recentSnapBtn" onclick="restoreSnapshot('recent')" style="background:transparent;color:var(--text2);border:1px dashed var(--border-strong,#d9c7c1);border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;font-weight:500;display:none;">Restore recent safety copy</button>
+        <button id="dailySnapBtn" onclick="restoreSnapshot('daily')" style="background:transparent;color:var(--text2);border:1px dashed var(--border-strong,#d9c7c1);border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;font-weight:500;display:none;">Restore daily safety copy</button>
       </div>
+    </div>
+
+    <div class="section" id="profileSection">
+      <div class="section-title" style="color:var(--primary);">
+        <span class="section-title-left">👤 Your health profile</span>
+      </div>
+      <p style="font-size:12.5px;color:var(--text2);margin-bottom:10px;line-height:1.6;">
+        Stored only on this phone and in your backups. It is not part of the website code, so nobody else can see it.
+      </p>
+      <div id="pfStatus" style="font-size:12px;color:var(--text2);margin-bottom:10px;"></div>
+      <div class="pf-grid">
+        <label class="pf-field">Dry weight low (lb)<input id="pfDryLow" type="number" inputmode="decimal" step="0.1"></label>
+        <label class="pf-field">Dry weight high (lb)<input id="pfDryHigh" type="number" inputmode="decimal" step="0.1"></label>
+        <label class="pf-field">Care team name<input id="pfCareTeam" type="text" placeholder="care team"></label>
+        <label class="pf-field">Alert if AM weight up (lb)<input id="pfAlertGain" type="number" inputmode="decimal" step="0.5"></label>
+      </div>
+      <label class="pf-field">One line summary (note header)<input id="pfHeadline" type="text"></label>
+      <label class="pf-field">Patient block (reports)<textarea id="pfPatientBlock" rows="4"></textarea></label>
+      <label class="pf-field">Case summary (AI notes)<textarea id="pfCaseSummary" rows="8"></textarea></label>
+      <label class="pf-field">Standing assessment items (one per line)<textarea id="pfAssessment" rows="4"></textarea></label>
+      <label class="pf-field">Standing plan items for notes (one per line)<textarea id="pfPlan" rows="4"></textarea></label>
+      <label class="pf-field">Report checklist items (one per line)<textarea id="pfChecklist" rows="4"></textarea></label>
+      <button onclick="saveProfileFromForm()" style="background:var(--primary);color:white;border:none;border-radius:var(--radius-sm);padding:11px 16px;font-size:14px;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;width:100%;margin-top:6px;">Save profile</button>
     </div>
 
   </div><!-- /tab-report -->
@@ -427,6 +446,7 @@
   </button>
 </div>
 
-<script src="script.js"></script>
+<script src="env.js?v=20261030"></script>
+<script src="script.js?v=20261030"></script>
 </body>
 </html>

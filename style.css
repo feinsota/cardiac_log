@@ -1053,3 +1053,9 @@ input[id^="food-potassium"] {
 .exercise-entry .ex-steps:focus {
   border-color: var(--primary);
 }
+
+/* ── HEALTH PROFILE (on-device) ── */
+.pf-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;}
+.pf-field{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--text2);margin-bottom:8px;}
+.pf-field input,.pf-field textarea{font:inherit;font-weight:400;font-size:14px;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:9px 10px;width:100%;box-sizing:border-box;}
+.pf-field textarea{resize:vertical;line-height:1.45;}

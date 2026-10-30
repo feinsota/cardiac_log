@@ -8,10 +8,11 @@ const MEAL_NAMES=['Breakfast','Lunch','Dinner','Snack'];
 const VOID_OPTIONS=[{label:'Drip / barely anything',ml:50},{label:'Small',ml:150},{label:'Medium',ml:300},{label:'Large',ml:500},{label:'Very large',ml:700}];
 const EX_TYPES=['Walking','Light cardio','Moderate cardio','Vigorous cardio','Stress test','Strength training','Swimming','Cycling','Yoga / stretching','Other'];
 const EX_INTENSITIES=['Light','Moderate','Vigorous','Maximal'];
-const DRY_LOW=126, DRY_HIGH=129;
+let DRY_LOW=null, DRY_HIGH=null; // set from the on-device profile (see PROFILE)
 const STORAGE_KEY='cardiacLog_days';
 const API_KEY_KEY='cardiacLogApiKey';
 const FAV_KEY='cardiacLog_favorites';
+const CLAUDE_MODEL='claude-sonnet-5-5';
 
 // ════════════════════════════════════════════════════════════════════════
 // STATE
@@ -71,11 +72,264 @@ function onDatePickerChange(){
 function jumpToToday(){currentDate=todayStr();loadDay(currentDate);}
 
 // ════════════════════════════════════════════════════════════════════════
-// STORAGE — safe migration layer
+// STORAGE — safety layer
+// Every write of cardiacLog_days goes through writeAllDays(). It refuses to
+// save over data it cannot read, refuses to drop saved days (except for an
+// explicit restore), and keeps two safety copies on this phone:
+//   recent = the version just before the latest save
+//   daily  = a copy refreshed at most once every 20 hours
 // ════════════════════════════════════════════════════════════════════════
-function getAllDays(){try{return JSON.parse(localStorage.getItem(STORAGE_KEY))||{};}catch{return{};}}
-function saveDay(dateKey,data){const all=getAllDays();all[dateKey]=data;localStorage.setItem(STORAGE_KEY,JSON.stringify(all));}
+const PROFILE_KEY='cardiacLog_profile';
+const SNAP_RECENT_KEY='cardiacLog_snapshot_recent';
+const SNAP_RECENT_AT_KEY='cardiacLog_snapshot_recent_at';
+const SNAP_DAILY_KEY='cardiacLog_snapshot_daily';
+const SNAP_DAILY_AT_KEY='cardiacLog_snapshot_daily_at';
+const PRE_RESTORE_KEY='cardiacLog_preRestore';
+const LAST_BACKUP_KEY='cardiacLog_lastBackupAt';
+const RESCUE_PREFIX='cardiacLog_rescue_';
+const DAILY_SNAPSHOT_HOURS=20;
+const BACKUP_REMINDER_DAYS=7;
+
+let storageHealthy=true;      // false = saved data unreadable; every write is blocked until fixed
+let storageProblem='';
+let snapshotsDisabled=false;  // set if the phone runs out of room for safety copies
+let storagePersisted=null;    // true/false once iOS answers, null = unknown
+
+function countDays(obj){return obj&&typeof obj==='object'?Object.keys(obj).length:0;}
+function isQuotaError(e){return !!e&&(e.name==='QuotaExceededError'||e.name==='NS_ERROR_DOM_QUOTA_REACHED'||e.code===22||e.code===1014);}
+
+// Returns {ok:true, days} or {ok:false}. Missing data counts as an empty log.
+function parseDays(raw){
+  if(raw===null||raw===undefined)return{ok:true,days:{}};
+  let v;
+  try{v=JSON.parse(raw);}catch(e){return{ok:false};}
+  if(v&&typeof v==='object'&&!Array.isArray(v))return{ok:true,days:v};
+  return{ok:false};
+}
+
+function readRaw(key){
+  try{return localStorage.getItem(key);}
+  catch(e){console.error('Could not read '+key,e);return null;}
+}
+
+function markStorageBroken(msg,raw){
+  if(!storageHealthy)return;
+  storageHealthy=false;storageProblem=msg;
+  console.error('Cardiac Log storage problem:',msg);
+  if(typeof raw==='string'&&raw.length){
+    // Keep an exact copy of the unreadable data so nothing is lost.
+    window.__cardiacLogUnreadable=raw;
+    try{localStorage.setItem(RESCUE_PREFIX+Date.now(),raw);}
+    catch(e){console.error('Could not store rescue copy (kept in memory for download)',e);}
+  }
+  showStorageAlert();
+}
+
+function getAllDays(){
+  const raw=readRaw(STORAGE_KEY);
+  const r=parseDays(raw);
+  if(!r.ok){markStorageBroken('Your saved log could not be read, so saving is paused to protect it.',raw);return{};}
+  return r.days;
+}
+
+function writeSnapshot(key,atKey,raw){
+  if(snapshotsDisabled)return;
+  try{localStorage.setItem(key,raw);localStorage.setItem(atKey,new Date().toISOString());}
+  catch(e){
+    if(isQuotaError(e)){
+      snapshotsDisabled=true;
+      try{localStorage.removeItem(SNAP_RECENT_KEY);localStorage.removeItem(SNAP_RECENT_AT_KEY);}catch(_){/* best effort; main save still runs */}
+      console.warn('Out of room for safety copies — main data still saved',e);
+      showToast('⚠ Phone storage is tight — export a backup soon');
+    } else {console.error('Safety copy failed',e);}
+  }
+}
+
+// opts.allowShrink: true only for an explicit restore the user confirmed.
+function writeAllDays(all,opts){
+  opts=opts||{};
+  if(!storageHealthy){showStorageAlert();showToast('⚠ Not saved — your saved log needs attention first');return false;}
+  if(!all||typeof all!=='object'||Array.isArray(all)){console.error('writeAllDays refused non-object data',all);showToast('⚠ Not saved — unexpected data');return false;}
+  const prevRaw=readRaw(STORAGE_KEY);
+  const prev=parseDays(prevRaw);
+  if(!prev.ok){
+    if(!opts.allowShrink){markStorageBroken('Your saved log could not be read, so saving is paused to protect it.',prevRaw);return false;}
+    // Confirmed restore over unreadable data: keep one more exact copy first.
+    try{if(prevRaw)localStorage.setItem(RESCUE_PREFIX+Date.now(),prevRaw);}catch(e){console.error('Rescue copy failed before restore',e);}
+  }
+  const prevCount=countDays(prev.days),nextCount=countDays(all);
+  if(!opts.allowShrink&&nextCount<prevCount){
+    console.error(`writeAllDays refused: would drop ${prevCount-nextCount} saved day(s)`);
+    showToast('⚠ Save blocked — it would have removed saved days. Nothing changed.');
+    return false;
+  }
+  const next=JSON.stringify(all);
+  if(next===prevRaw)return true;
+  if(prev.ok&&prevRaw&&prevCount>0){
+    writeSnapshot(SNAP_RECENT_KEY,SNAP_RECENT_AT_KEY,prevRaw);
+    const dailyAt=Date.parse(readRaw(SNAP_DAILY_AT_KEY)||'');
+    if(isNaN(dailyAt)||Date.now()-dailyAt>DAILY_SNAPSHOT_HOURS*3600*1000){
+      writeSnapshot(SNAP_DAILY_KEY,SNAP_DAILY_AT_KEY,prevRaw);
+    }
+  }
+  try{localStorage.setItem(STORAGE_KEY,next);}
+  catch(e){
+    // If the safety copies used up the room, drop them and try the real save once more.
+    if(isQuotaError(e)){
+      try{[SNAP_RECENT_KEY,SNAP_RECENT_AT_KEY,SNAP_DAILY_KEY,SNAP_DAILY_AT_KEY].forEach(k=>localStorage.removeItem(k));}catch(_){/* removal is best effort */}
+      snapshotsDisabled=true;
+      try{localStorage.setItem(STORAGE_KEY,next);updateBackupStatus();showToast('⚠ Phone storage is tight — safety copies paused, export a backup');return true;}
+      catch(e2){e=e2;}
+    }
+    console.error('Main save failed',e);
+    alert(isQuotaError(e)
+      ?'Could not save: this app is out of storage on your phone.\n\nNothing was lost, but please tap "Export backup" on the Report tab now.'
+      :'Could not save ('+(e&&e.name||'error')+'). Please export a backup from the Report tab.');
+    return false;
+  }
+  updateBackupStatus();
+  return true;
+}
+
+function dayHasContent(d){
+  if(!d||typeof d!=='object')return false;
+  const filled=v=>Array.isArray(v)?v.length>0:(v!==undefined&&v!==null&&String(v).trim()!=='');
+  if(['weightAM','weightPrior','edema','funcStatus','notes'].some(k=>filled(d[k])))return true;
+  if(['symptoms','diuretics','fluids','outputs','bms','meals','exercise'].some(k=>filled(d[k])))return true;
+  if(d.noDiureticsToday)return true;
+  if(d.labs&&typeof d.labs==='object'&&Object.values(d.labs).some(filled))return true;
+  return false;
+}
+
+function saveDay(dateKey,data){
+  const all=getAllDays();
+  if(!storageHealthy)return false;
+  const existing=all[dateKey];
+  // An autosave of a completely blank form must never wipe a day that has data.
+  if(dayHasContent(existing)&&!dayHasContent(data)){
+    console.warn('saveDay skipped: blank form would overwrite saved day',dateKey);
+    return false;
+  }
+  // Keep day labels that the form doesn't edit (trip / locked markers).
+  const keep={};
+  if(existing&&typeof existing==='object'){['locked','trip','tripName'].forEach(k=>{if(existing[k]!==undefined)keep[k]=existing[k];});}
+  all[dateKey]={...keep,...data};
+  return writeAllDays(all);
+}
 function loadDayData(dateKey){return getAllDays()[dateKey]||null;}
+
+// ── Alert shown when saved data can't be read ──
+function showStorageAlert(){
+  if(!document.body){document.addEventListener('DOMContentLoaded',showStorageAlert);return;}
+  if(storageHealthy||document.getElementById('storageAlert'))return;
+  const box=document.createElement('div');
+  box.id='storageAlert';
+  box.style.cssText='position:fixed;top:0;left:0;right:0;z-index:2000;background:#7a1f16;color:#fff;padding:14px 16px;font-size:13.5px;line-height:1.5;box-shadow:0 4px 16px rgba(0,0,0,.25);';
+  const hasRecent=parseDays(readRaw(SNAP_RECENT_KEY)).ok&&readRaw(SNAP_RECENT_KEY);
+  const hasDaily=parseDays(readRaw(SNAP_DAILY_KEY)).ok&&readRaw(SNAP_DAILY_KEY);
+  box.innerHTML=`<strong>⚠ ${storageProblem||'Saved data problem'}</strong><br>Nothing has been deleted. Download a copy first, then restore.
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
+      ${window.__cardiacLogUnreadable?'<button data-act="dl" style="padding:8px 12px;border-radius:8px;border:none;font-weight:600;">Download unreadable data</button>':''}
+      ${hasRecent?'<button data-act="recent" style="padding:8px 12px;border-radius:8px;border:none;font-weight:600;">Restore recent safety copy</button>':''}
+      ${hasDaily?'<button data-act="daily" style="padding:8px 12px;border-radius:8px;border:none;font-weight:600;">Restore daily safety copy</button>':''}
+    </div>
+    <div style="margin-top:8px;opacity:.85;">Or use "Replace with backup" on the Report tab with your iCloud backup file.</div>`;
+  box.addEventListener('click',ev=>{
+    const act=ev.target&&ev.target.getAttribute('data-act');
+    if(act==='dl')downloadText(window.__cardiacLogUnreadable,'cardiac-log-unreadable-'+Date.now()+'.txt');
+    if(act==='recent')restoreSnapshot('recent');
+    if(act==='daily')restoreSnapshot('daily');
+  });
+  document.body.appendChild(box);
+}
+
+function downloadText(text,filename,type){
+  const blob=new Blob([text],{type:type||'text/plain'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;a.download=filename;
+  document.body.appendChild(a);a.click();document.body.removeChild(a);
+  setTimeout(()=>URL.revokeObjectURL(url),4000);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// PROFILE — personal clinical details live on this phone only
+// (never in the website code). Included in backups.
+// ════════════════════════════════════════════════════════════════════════
+function defaultProfile(){
+  return{version:1,headline:'',patientBlock:'',caseSummary:'',standingAssessment:'',standingPlan:'',reportChecklist:'',
+    dryLow:null,dryHigh:null,careTeam:'care team',alertGainLb:2};
+}
+function normalizeProfile(p){
+  const d=defaultProfile();
+  if(!p||typeof p!=='object'||Array.isArray(p))return d;
+  ['headline','patientBlock','caseSummary','standingAssessment','standingPlan','reportChecklist','careTeam'].forEach(k=>{
+    if(typeof p[k]==='string')d[k]=p[k];
+  });
+  if(!d.careTeam.trim())d.careTeam='care team';
+  const lo=parseFloat(p.dryLow),hi=parseFloat(p.dryHigh);
+  if(!isNaN(lo)&&!isNaN(hi)&&lo>=40&&hi<=700&&lo<hi){d.dryLow=lo;d.dryHigh=hi;}
+  const g=parseFloat(p.alertGainLb);
+  if(!isNaN(g)&&g>0&&g<50)d.alertGainLb=g;
+  return d;
+}
+function profileIsEmpty(p){
+  return !p.headline.trim()&&!p.patientBlock.trim()&&!p.caseSummary.trim()&&!p.standingAssessment.trim()&&!p.standingPlan.trim()&&!p.reportChecklist.trim()&&p.dryLow===null;
+}
+let profileProblem='';
+function loadProfile(){
+  const raw=readRaw(PROFILE_KEY);
+  if(!raw)return defaultProfile();
+  try{return normalizeProfile(JSON.parse(raw));}
+  catch(e){
+    profileProblem='Your saved profile could not be read. Re-enter it or merge it from a backup.';
+    console.error('Profile unreadable',e);
+    return defaultProfile();
+  }
+}
+let PROFILE=loadProfile();
+function applyProfile(){
+  DRY_LOW=PROFILE.dryLow;DRY_HIGH=PROFILE.dryHigh;
+  const note=document.getElementById('dryWeightNote');
+  if(note){
+    note.innerHTML=hasDryTarget()
+      ?`🎯 Dry weight target: <strong>${dryRangeText()}</strong> · Contact ${escapeHtml(PROFILE.careTeam)} if AM weight up ≥${PROFILE.alertGainLb} lb`
+      :'🎯 No dry weight target set yet · add it under “Your health profile” on the Report tab';
+  }
+  const tn=document.getElementById('dryTargetNote');
+  if(tn)tn.innerHTML=hasDryTarget()?`<span></span> ${dryRangeText()} target zone shown`:'<span></span> Set a target in your profile to show the zone';
+}
+function saveProfile(p){
+  const clean=normalizeProfile(p);
+  try{localStorage.setItem(PROFILE_KEY,JSON.stringify(clean));}
+  catch(e){console.error('Profile save failed',e);alert('Could not save your profile ('+(e&&e.name||'error')+'). Export a backup and try again.');return false;}
+  PROFILE=clean;profileProblem='';applyProfile();
+  return true;
+}
+function hasDryTarget(){return DRY_LOW!==null&&DRY_HIGH!==null;}
+function dryMid(){return hasDryTarget()?(DRY_LOW+DRY_HIGH)/2:null;}
+function fmtLb(n){return Number.isInteger(n)?String(n):n.toFixed(1);}
+function dryRangeText(){return hasDryTarget()?`${fmtLb(DRY_LOW)}–${fmtLb(DRY_HIGH)} lb`:'not set';}
+function careTeam(){return PROFILE.careTeam||'care team';}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function profileLines(text,prefix){return String(text||'').split('\n').map(l=>l.trim()).filter(Boolean).map(l=>prefix+l);}
+
+function fillProfileForm(){
+  const set=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v===null||v===undefined?'':v;};
+  set('pfDryLow',PROFILE.dryLow);set('pfDryHigh',PROFILE.dryHigh);set('pfCareTeam',PROFILE.careTeam);set('pfAlertGain',PROFILE.alertGainLb);
+  set('pfHeadline',PROFILE.headline);set('pfPatientBlock',PROFILE.patientBlock);set('pfCaseSummary',PROFILE.caseSummary);
+  set('pfAssessment',PROFILE.standingAssessment);set('pfPlan',PROFILE.standingPlan);set('pfChecklist',PROFILE.reportChecklist);
+  const st=document.getElementById('pfStatus');
+  if(st)st.textContent=profileProblem||(profileIsEmpty(PROFILE)?'Not set up yet. If you have a recovery pack, use “Merge from backup” below.':'Saved on this phone.');
+}
+function saveProfileFromForm(){
+  const v=id=>(document.getElementById(id)||{}).value||'';
+  const lo=v('pfDryLow').trim(),hi=v('pfDryHigh').trim();
+  if((lo||hi)&&!(parseFloat(lo)<parseFloat(hi))){alert('Dry weight: the low number must be smaller than the high number (or leave both blank).');return;}
+  const ok=saveProfile({headline:v('pfHeadline'),patientBlock:v('pfPatientBlock'),caseSummary:v('pfCaseSummary'),
+    standingAssessment:v('pfAssessment'),standingPlan:v('pfPlan'),reportChecklist:v('pfChecklist'),dryLow:lo,dryHigh:hi,careTeam:v('pfCareTeam'),alertGainLb:v('pfAlertGain')});
+  if(ok){fillProfileForm();drawWeightChart();updateProgressTab();showToast('✓ Profile saved on this phone');}
+}
 
 // Safely extend an old data object with new fields without overwriting anything
 function migrateDay(state){
@@ -431,11 +685,11 @@ function drawWeightChart(){
   const latest=allEntries[allEntries.length-1].w;
   const prev=allEntries.length>1?allEntries[allEntries.length-2].w:null;
   const delta=prev!==null?(latest-prev):null;
-  const inTarget=latest>=DRY_LOW&&latest<=DRY_HIGH;
+  const inTarget=hasDryTarget()&&latest>=DRY_LOW&&latest<=DRY_HIGH;
   document.getElementById('trendStats').innerHTML=
     `<div class="trend-stat"><div class="ts-val">${latest.toFixed(1)}</div><div class="ts-lbl">Latest</div></div>`+
     (delta!==null?`<div class="trend-stat"><div class="ts-val" style="color:${delta<0?'var(--accent)':delta>0?'var(--alert)':'var(--text)'}">${delta>=0?'+':''}${delta.toFixed(1)}</div><div class="ts-lbl">vs prev</div></div>`:'')+
-    `<div class="trend-stat"><div class="ts-val" style="color:${inTarget?'var(--accent)':'var(--amber)'}">${inTarget?'✓ On target':'⚠ Off target'}</div><div class="ts-lbl">Dry wt</div></div>`+
+    `<div class="trend-stat"><div class="ts-val" style="color:${!hasDryTarget()?'var(--text2)':inTarget?'var(--accent)':'var(--amber)'}">${!hasDryTarget()?'Not set':inTarget?'✓ On target':'⚠ Off target'}</div><div class="ts-lbl">Dry wt</div></div>`+
     `<div class="trend-stat"><div class="ts-val">${allEntries.length}</div><div class="ts-lbl">Days</div></div>`;
   const dpr=window.devicePixelRatio||1;
   const W=canvas.parentElement.clientWidth-20;
@@ -445,7 +699,7 @@ function drawWeightChart(){
   const PAD={top:16,right:14,bottom:38,left:44};
   const gW=W-PAD.left-PAD.right,gH=H-PAD.top-PAD.bottom;
   const visWeights=entries.map(e=>e.w);
-  const allVals=[...visWeights,DRY_LOW,DRY_HIGH];
+  const allVals=hasDryTarget()?[...visWeights,DRY_LOW,DRY_HIGH]:[...visWeights];
   const lo=Math.min(...allVals)-1.5,hi=Math.max(...allVals)+1.5;
   const range=hi-lo;
   const xOf=i=>PAD.left+(entries.length===1?gW/2:(i/(entries.length-1))*gW);
@@ -457,12 +711,14 @@ function drawWeightChart(){
   const cAccent=cs.getPropertyValue('--accent').trim()||'#4caf8d';
   const cAlert=cs.getPropertyValue('--alert').trim()||'#c0392b';
   // target band
-  const bandY1=yOf(DRY_HIGH),bandY2=yOf(DRY_LOW);
-  ctx.fillStyle='rgba(76,175,141,0.07)';ctx.fillRect(PAD.left,bandY1,gW,bandY2-bandY1);
-  ctx.strokeStyle='rgba(76,175,141,0.25)';ctx.lineWidth=1;ctx.setLineDash([4,3]);
-  ctx.beginPath();ctx.moveTo(PAD.left,bandY1);ctx.lineTo(PAD.left+gW,bandY1);ctx.stroke();
-  ctx.beginPath();ctx.moveTo(PAD.left,bandY2);ctx.lineTo(PAD.left+gW,bandY2);ctx.stroke();
-  ctx.setLineDash([]);
+  if(hasDryTarget()){
+    const bandY1=yOf(DRY_HIGH),bandY2=yOf(DRY_LOW);
+    ctx.fillStyle='rgba(76,175,141,0.07)';ctx.fillRect(PAD.left,bandY1,gW,bandY2-bandY1);
+    ctx.strokeStyle='rgba(76,175,141,0.25)';ctx.lineWidth=1;ctx.setLineDash([4,3]);
+    ctx.beginPath();ctx.moveTo(PAD.left,bandY1);ctx.lineTo(PAD.left+gW,bandY1);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(PAD.left,bandY2);ctx.lineTo(PAD.left+gW,bandY2);ctx.stroke();
+    ctx.setLineDash([]);
+  }
   // y-axis
   ctx.font='9.5px Inter,sans-serif';ctx.textAlign='right';
   for(let i=0;i<=5;i++){
@@ -488,7 +744,7 @@ function drawWeightChart(){
   const dotR=totalPts>80?1.2:totalPts>40?2:3;
   entries.forEach((e,i)=>{
     const x=xOf(i),y=yOf(e.w);
-    const inTgt=e.w>=DRY_LOW&&e.w<=DRY_HIGH;
+    const inTgt=hasDryTarget()&&e.w>=DRY_LOW&&e.w<=DRY_HIGH;
     const isActive=e.date===currentDate;
     ctx.beginPath();ctx.arc(x,y,isActive?5:dotR,0,Math.PI*2);
     ctx.fillStyle=inTgt?cAccent:cPrimary;ctx.fill();
@@ -662,7 +918,7 @@ async function lookupFluidNutrition(id){
   const btn=document.getElementById('fl-lookup-'+id);btn.disabled=true;btn.textContent='...';
   const prompt=`Clinical nutrition database. Drink: "${name}"${oz?` (${oz} fl oz)`:''}.Return ONLY valid JSON: {"kcal":0,"sodium_mg":0,"carbs_g":0,"sugar_g":0,"protein_g":0,"fat_g":0,"confidence":"high|medium|low","source_note":"brief note"}`;
   try{
-    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:300,messages:[{role:'user',content:prompt}]})});
+    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:CLAUDE_MODEL,max_tokens:300,messages:[{role:'user',content:prompt}]})});
     const data=await res.json();
     const parsed=JSON.parse((data.content?.[0]?.text||'').replace(/```json|```/g,'').trim());
     fluidNutrition[id]=parsed;
@@ -934,7 +1190,7 @@ async function lookupBarcodeViaAI(fid,dataUrl){
   try{
     const base64=dataUrl.split(',')[1];
     const mt=dataUrl.split(';')[0].split(':')[1];
-    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:600,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:mt,data:base64}},{type:'text',text:'Read the barcode or UPC number from this image, then return the full nutrition facts for that product. Return ONLY JSON: {"product_name":"","kcal":0,"sodium_mg":0,"carbs_g":0,"sugar_g":0,"fiber_g":0,"protein_g":0,"fat_g":0,"potassium_mg":0,"magnesium_mg":0,"calcium_mg":0}'}]}]})});
+    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:CLAUDE_MODEL,max_tokens:600,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:mt,data:base64}},{type:'text',text:'Read the barcode or UPC number from this image, then return the full nutrition facts for that product. Return ONLY JSON: {"product_name":"","kcal":0,"sodium_mg":0,"carbs_g":0,"sugar_g":0,"fiber_g":0,"protein_g":0,"fat_g":0,"potassium_mg":0,"magnesium_mg":0,"calcium_mg":0}'}]}]})});
     const d=await res.json();
     const parsed=JSON.parse((d.content?.[0]?.text||'').replace(/```json|```/g,'').trim());
     const nameEl=document.getElementById('food-name-'+fid);
@@ -999,7 +1255,7 @@ async function aiLookupFood(fid){
     messages=[{role:'user',content:`Clinical nutrition assistant. Patient consumed: "${name}".\n\nINSTRUCTIONS:\n1. PORTION SCALING: Check for portion language (half, ate half, 1.5 servings, about a third, few bites, 2 pieces). Scale all values. Note in portion_note.\n2. BRANDED/PACKAGED: Use USDA FoodData Central or manufacturer label data.\n3. RESTAURANT: If named restaurant (By Antidote, Flying Monk, O-Ku, Rodney Scott's, Pirates House, Annie O's, Kiss Cafe, Ombra, Sandbar, Vinnie's Van Go Go, etc) use menu knowledge.\n4. HOME COOKING: If ingredients listed, sum components.\n5. CONFIDENCE: high=label/database, medium=well-known, low=estimate.\n\n${jsonI}`}];
   }
   try{
-    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:400,messages})});
+    const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:CLAUDE_MODEL,max_tokens:400,messages})});
     const data=await res.json();
     const parsed=JSON.parse((data.content?.[0]?.text||'').replace(/```json|```/g,'').trim());
     const fill=(field,val)=>{const el=document.getElementById(`food-${field}-${fid}`);if(el&&val!=null){el.value=Math.round(val*10)/10;el.classList.add('filled');}};
@@ -1191,12 +1447,18 @@ function updateProgressTab(){
   const barFill=document.getElementById('dwBarFill');
   document.getElementById('noteDate').textContent=fmtDateLabel(currentDate);
 
-  if(!isNaN(w)&&w>0){
-    const gap=w-127.5;
+  const zoneEl=document.getElementById('dwTargetZone');
+  if(zoneEl)zoneEl.style.display=hasDryTarget()?'':'none';
+  if(!isNaN(w)&&w>0&&!hasDryTarget()){
+    gapEl.textContent=`${w.toFixed(1)} lb`;gapEl.className='dw-gap-number';
+    subEl.textContent='No dry weight target set — add one in your profile (Report tab)';
+    barFill.style.width='0%';
+  } else if(!isNaN(w)&&w>0){
+    const gap=w-dryMid();
     const absGap=Math.abs(gap);
     if(w>=DRY_LOW&&w<=DRY_HIGH){
       gapEl.textContent='✓ In range';gapEl.className='dw-gap-number good';
-      subEl.textContent=`${w.toFixed(1)} lb — within 126–129 lb target`;
+      subEl.textContent=`${w.toFixed(1)} lb — within ${dryRangeText()} target`;
     } else if(gap>0){
       gapEl.textContent=`+${gap.toFixed(1)} lb`;gapEl.className=`dw-gap-number ${gap>4?'bad':'warn'}`;
       subEl.textContent=`${w.toFixed(1)} lb — ${gap.toFixed(1)} lb above target`;
@@ -1302,7 +1564,7 @@ function updateProgressTab(){
 }
 
 // ════════════════════════════════════════════════════════════════════════
-// CLINICAL NOTE — full ACHD case context
+// CLINICAL NOTE — case context comes from the on-device profile
 // ════════════════════════════════════════════════════════════════════════
 function generateClinicalNote(){
   const all=getAllDays();
@@ -1333,37 +1595,17 @@ function generateClinicalNote(){
   const last7=entries.slice(-7);let slope7=null;
   if(last7.length>=3){const n=last7.length;const sumX=last7.reduce((s,_,i)=>s+i,0),sumY=last7.reduce((s,e)=>s+e.w,0),sumXY=last7.reduce((s,e,i)=>s+i*e.w,0),sumX2=last7.reduce((s,_,i)=>s+i*i,0);slope7=(n*sumXY-sumX*sumY)/(n*sumX2-sumX*sumX);}
 
-  const SYSTEM=`You are a senior cardiologist / ACHD specialist writing a daily outpatient-equivalent progress note. Write exactly as a cardiology fellow or attending would document. Use standard abbreviations (s/p, c/b, w/, w/o, prn, d/c, QD, BID, RVR, NSR, SVT, AT, AF, HFpEF, ACHD, etc.), precise clinical language, organized note structure. No preamble. No "here is your note." Go straight into the note.
+  const SYSTEM=`You are a senior cardiologist writing a daily outpatient-equivalent progress note. Write exactly as a cardiology fellow or attending would document. Use standard abbreviations (s/p, c/b, w/, w/o, prn, d/c, QD, BID, RVR, NSR, SVT, AT, AF, HFpEF, ACHD, etc.), precise clinical language, organized note structure. No preamble. No "here is your note." Go straight into the note.
 
 FULL CASE SUMMARY:
-28 y.o. male
-Dx: Shone complex — congenital aortic stenosis + parachute mitral valve / ACHD / HFpEF / Paroxysmal AF/AT / Hypothyroidism s/p total thyroidectomy 12/8/2025 / ICD (2012)
-
-SURGICAL HISTORY (3 sternotomies):
-• BAV ×2 (1997, 1998, BCH) + rescue atrial septostomy (1997)
-• Surgical AR repair (1999, BCH)
-• t-AVR (21mm Magna) + MV repair + annuloplasty (BCH)
-• Ross/Konno + MAZE + EFE resection (Bacha, 9/2024, CUMC) — c/b difficulty weaning from bypass, biventricular failure, slow wean of RV/LV support, recurrent paroxysmal AF w/ RVR
-
-ICD/EP HISTORY:
-• ICD implant 2012. Inappropriate shocks (2022, 7/2024, 9/2025 — at least one confirmed AF)
-• 9/8–13/2025 ablation: PVI + CTI + vein of Marshall. Persistent peri-mitral flutter not ablated (mitral ring)
-• 9/27–10/6/2025: ICD shocks ×7, thyrotoxicosis (amiodarone-related ± dye). IV diltiazem → hypotension. Converted NSR. Metoprolol → propranolol. Methimazole + prednisone started.
-• 10/16–18/2025: Second ablation — mitral isthmus (transseptal), peri-SVC, CTI, PVI. Multiple micro-reentrant circuits.
-
-THYROID: Previous amiodarone thyrotoxicosis + dye thyroiditis. 12/8/2025: total thyroidectomy (uncomplicated). Levo started 12/9. TSH course: 1.6 (12/16) → 9.86 (12/18) → 7.27 (1/30) → 9.93 (2/13). Dose adjusted multiple times. Current: levo 75mcg 6×/wk (~3/30/2026).
-
-STEROIDS: Prednisone peak ~50mg (9/27/2025). Tapered → hydrocortisone → d/c 1/27/2026. Residual weight above dry weight target attributed to steroid effects still resolving.
-
-CURRENT MEDS: Tikosyn 250mcg BID, Xarelto 20mg QD PM, Propranolol XL 240mg, Digoxin 125mcg, Torsemide variable dose, Eplerenone 75mg BID, Losartan 12.5mg, Jardiance 10mg, KCl 100mEq/day, Levo 75mcg 6×/wk, Pantoprazole 40mg, Cymbalta 20mg BID, Vit D2 50K IU weekly.
-
-VOLUME MGMT: Dry weight target 126–129 lb. Na target <1,500 mg/day. No fluid restriction. Daily AM weights.
+${PROFILE.caseSummary.trim()||'(No case summary saved in this app profile.)'}
+${hasDryTarget()?'Dry weight target: '+dryRangeText()+'.':''}
 
 TODAY'S DATA:
 Date: ${fmtDateLabel(currentDate)}
 Weight: AM ${w?w.toFixed(1)+' lb':'not recorded'}, prior ${wPrior?wPrior.toFixed(1)+' lb':'not recorded'}, delta ${wDelta!==null?(wDelta>=0?'+':'')+wDelta.toFixed(1)+' lb':'—'}
 7-day slope: ${slope7!==null?(slope7>=0?'+':'')+slope7.toFixed(2)+' lb/day (n='+last7.length+')':'insufficient data'}
-vs mid-target (127.5 lb): ${w?(w-127.5>=0?'+':'')+(w-127.5).toFixed(1)+' lb':'—'}
+vs mid-target (${hasDryTarget()?fmtLb(dryMid())+' lb':'no target set'}): ${w&&hasDryTarget()?(w-dryMid()>=0?'+':'')+(w-dryMid()).toFixed(1)+' lb':'—'}
 Diuretics: ${diuLines.length?diuLines.join('; '):'none logged'}
 Intake: ${Math.round(totalOz)} fl oz (${intakeMl} mL), UO: ~${totalOutMl} mL, Net: ${netMl>=0?'+':''}${netMl} mL
 BMs: ${(today.bms||[]).length||'none logged'}
@@ -1376,8 +1618,8 @@ Clinical events: ${labEvents||'none'}
 Notes: ${notes||'none'}
 
 Write SUBJECTIVE / OBJECTIVE / ASSESSMENT / PLAN.
-ASSESSMENT: address volume status + weight trajectory vs dry target, diuresis adequacy, sodium compliance impact, thyroid/levo status if relevant, arrhythmia if symptoms/events, any flagged labs. Use specific clinical reasoning referencing this patient's ACHD/surgical history.
-PLAN: numbered, actionable, specific to today's data. Include diuretic guidance, Na target, escalation threshold, thyroid/EP follow-up if relevant.
+ASSESSMENT: address volume status + weight trajectory vs dry target, diuresis adequacy, sodium compliance impact, other active problems from the case summary if relevant, arrhythmia if symptoms/events, any flagged labs. Use specific clinical reasoning referencing this patient's history from the case summary.
+PLAN: numbered, actionable, specific to today's data. Include diuretic guidance, Na target, escalation threshold, and follow-up relevant to the case summary.
 350–500 words. Attending-level precision.`;
 
   if(!apiKey){
@@ -1387,7 +1629,7 @@ PLAN: numbered, actionable, specific to today's data. Include diuretic guidance,
   fetch('https://api.anthropic.com/v1/messages',{
     method:'POST',
     headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-    body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:1000,messages:[{role:'user',content:SYSTEM}]})
+    body:JSON.stringify({model:CLAUDE_MODEL,max_tokens:1000,messages:[{role:'user',content:SYSTEM}]})
   }).then(r=>r.json()).then(data=>{
     noteEl.textContent=data.content?.[0]?.text||'Error generating note.';
   }).catch(()=>{
@@ -1397,14 +1639,14 @@ PLAN: numbered, actionable, specific to today's data. Include diuretic guidance,
 
 function generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,outMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents){
   const dateStr=fmtDateLabel(currentDate);
-  const gap=w?w-127.5:null;
+  const gap=w&&hasDryTarget()?w-dryMid():null;
   const sodStatus=sod>2000?'significantly above 2,000mg — excess Na likely driving retention':sod>1500?'above 1,500mg daily target':sod>0?'within target (<1,500mg)':'not recorded';
   const netStr=netMl>500?'net positive — warrants monitoring':netMl<-500?'net negative — adequate diuretic response':'near-even';
   const trendStr=slope7!==null?(slope7<-0.1?'downward trajectory consistent with effective diuresis':slope7>0.1?'upward trajectory — fluid accumulation likely':'weight stable over observed interval'):'insufficient data for trend analysis';
-  const volStr=gap!==null?(gap>4?'significantly above dry weight — clinically meaningful hypervolemia; residual steroid-related volume overload on background of HFpEF':gap>2?'moderately above dry weight — volume overload probable':gap>0?'mildly above target — borderline; trend monitoring warranted':gap===0?'at dry weight target — euvolemic':gap<-2?'below dry weight range — assess for intravascular depletion':'near dry weight — volume status appropriate'):'weight not recorded';
+  const volStr=gap!==null?(gap>4?'significantly above dry weight — clinically meaningful hypervolemia':gap>2?'moderately above dry weight — volume overload probable':gap>0?'mildly above target — borderline; trend monitoring warranted':gap===0?'at dry weight target — euvolemic':gap<-2?'below dry weight range — assess for intravascular depletion':'near dry weight — volume status appropriate'):'weight not recorded';
 
   return `PROGRESS NOTE — ${dateStr}
-28M — Shone complex / ACHD / HFpEF / s/p Ross-Konno+MAZE (9/2024) / s/p total thyroidectomy (12/2025) / Paroxysmal AF on Tikosyn / ICD
+${PROFILE.headline.trim()}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 SUBJECTIVE
@@ -1415,7 +1657,7 @@ ${symptoms.length?'Pt reports: '+symptoms.join(', '):notes||'No acute complaints
 OBJECTIVE
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Weight:      ${w?w.toFixed(1)+' lb':'not recorded'} (${wDelta!==null?(wDelta>=0?'+':'')+wDelta.toFixed(1)+' lb from prior':'prior not recorded'})
-Dry weight:  126–129 lb target (${gap!==null?(gap>=0?'+':'')+gap.toFixed(1)+' lb from mid-target':'—'})
+Dry weight:  ${hasDryTarget()?dryRangeText()+' target':'no target set'} (${gap!==null?(gap>=0?'+':'')+gap.toFixed(1)+' lb from mid-target':'—'})
 7-day slope: ${slope7!==null?(slope7>=0?'+':'')+slope7.toFixed(2)+' lb/day':'insufficient data'}
 Edema:       ${edema}
 NYHA class:  ${func||'not assessed'}
@@ -1440,29 +1682,24 @@ ${labEvents?'Clinical events: '+labEvents:''}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ASSESSMENT
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-1. Volume status: ${volStr}. Weight ${trendStr}. In context of HFpEF s/p Ross-Konno (9/2024) c/b biventricular failure; residual steroid-related weight burden (hydrocortisone d/c 1/27/2026) still likely contributing to weight above target.
+1. Volume status: ${volStr}. Weight ${trendStr}.
 
 2. Diuresis: ${outMl>800?'UO suggests adequate diuretic response.':outMl>0?'UO logged; response may be subtherapeutic — assess dose timing.':'UO not logged — cannot assess response.'} Net I/O ${netStr}.
 
 3. Sodium: ${sodStatus}. ${sod>1500?'Excess Na likely driving fluid retention — reinforce strict restriction.':'Na adherence supports volume goals.'}
 
-4. Thyroid: s/p total thyroidectomy 12/8/2025, on levo 75mcg 6×/wk (dose adjusted per TSH course since 12/2025). ${labTSH?'TSH today: '+labTSH+' mIU/L — review trend w/ endocrinology.':'TSH not checked today — monitor per endo schedule.'} Fatigue/cold intolerance may reflect thyroid disequilibrium vs volume-related sx.
+4. Labs/rhythm: ${labTSH?'TSH today: '+labTSH+' mIU/L — review trend.':'TSH not checked today.'} ${symptoms.includes('Palpitations')?'Palpitations reported today — consider reviewing with '+careTeam()+'.':'No palpitations reported.'}
 
-5. Arrhythmia: Paroxysmal AF/AT on Tikosyn 250mcg BID + Propranolol XL 240mg + Digoxin 125mcg + Xarelto. ICD active. ${symptoms.includes('Palpitations')?'Palpitations reported today — consider reviewing remote ICD transmission.':'No palpitations reported.'}
-
-6. Functional status: ${func||'not formally assessed today'}.
+5. Functional status: ${func||'not formally assessed today'}.${PROFILE.standingAssessment.trim()?'\n\n'+profileLines(PROFILE.standingAssessment,'• ').join('\n'):''}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 PLAN
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. Torsemide: Continue ${diuLines.length?diuLines[0]:'current regimen'}. ${gap!==null&&gap>2?'Weight above target — consider uptitrating PM dose if no improvement by AM.':'Reassess if weight rises >2 lb over 24–48h.'}
 2. Na target: <1,500 mg/day strictly. ${sod>1500?'Today exceeded target — strict restriction tomorrow.':'Maintain adherence.'}
-3. Daily AM weights — contact ACHD team if ≥2 lb above today's reading.
-4. Levo 75mcg 6×/wk — continue. TSH/FT4 per endocrinology schedule.
-5. Tikosyn 250mcg BID + Propranolol XL 240mg + Digoxin 125mcg — continue. No dose changes today. Remote ICD monitoring ongoing.
-6. Xarelto 20mg QD PM + Jardiance 10mg QD — continue.
-7. ${gap!==null&&gap>4?'Weight significantly above dry weight — same-day ACHD outreach recommended.':gap!==null&&gap>2?'Moderate hypervolemia — follow closely, contact ACHD if no improvement by tomorrow AM.':'Continue current regimen.'}
-${labEvents?'8. Follow up: '+labEvents:''}`;
+3. Daily AM weights — contact ${careTeam()} if ≥${PROFILE.alertGainLb} lb above today's reading.
+4. ${gap!==null&&gap>4?'Weight significantly above dry weight — same-day '+careTeam()+' outreach recommended.':gap!==null&&gap>2?'Moderate hypervolemia — follow closely, contact '+careTeam()+' if no improvement by tomorrow AM.':'Continue current regimen.'}${profileLines(PROFILE.standingPlan,'').map((l,i)=>'\n'+(i+5)+'. '+l).join('')}
+${labEvents?'Follow up: '+labEvents:''}`;
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -1511,7 +1748,7 @@ function generateReport(){
   const func=document.getElementById('funcStatus').value||'Not assessed';
   const symptoms=getCheckedSymptoms();
   const notesVal=document.getElementById('notesField').value||'None documented';
-  const gap=parseFloat(weightAM)-127.5;
+  const gap=hasDryTarget()?parseFloat(weightAM)-dryMid():NaN;
   const sodFlag=sod>2000?'  [EXCEEDS 2,000mg TARGET ⚠]':sod>1500?'  [EXCEEDS 1,500mg TARGET]':'  [WITHIN TARGET]';
 
   // 3-day and 7-day trends for report
@@ -1527,11 +1764,7 @@ Generated: ${timeStr}
 ═══════════════════════════════════════════════════
 
 PATIENT
-  28 y.o. M — Shone complex / ACHD / HFpEF
-  s/p Ross-Konno+MAZE (9/2024, CUMC)
-  s/p Total thyroidectomy (12/2025)
-  Paroxysmal AF — Tikosyn + Xarelto
-  ICD (2012), last inappropriate shock 9/2025
+${profileLines(PROFILE.patientBlock||PROFILE.headline,'  ').join('\n')||'  (add a patient summary in your profile)'}
 
 ───────────────────────────────────────────────────
 WEIGHT
@@ -1539,7 +1772,7 @@ WEIGHT
   Today (AM):       ${weightAM} lb
   Yesterday:        ${weightPrior} lb
   24-hr delta:      ${delta}
-  Dry weight target: 126–129 lb
+  Dry weight target: ${dryRangeText()}
   Gap from mid-target: ${!isNaN(gap)?(gap>=0?'+':'')+gap.toFixed(1)+' lb':'—'}
 
 TRENDS
@@ -1611,11 +1844,9 @@ ASSESSMENT & PLAN
 
   [ ] Continue diuretic regimen per current dosing
   [ ] Na target: <1,500 mg/day
-  [ ] Weigh tomorrow AM — target 126–129 lb
-  [ ] Contact ACHD if AM weight up ≥2 lb from today
-  [ ] Tikosyn compliance — strict BID dosing, no missed doses
-  [ ] TSH monitoring per endocrinology schedule
-  [ ] Remote ICD transmission ongoing
+  [ ] Weigh tomorrow AM${hasDryTarget()?' — target '+dryRangeText():''}
+  [ ] Contact ${careTeam()} if AM weight up ≥${PROFILE.alertGainLb} lb from today
+${profileLines(PROFILE.reportChecklist,'  [ ] ').join('\n')}
 
 ═══════════════════════════════════════════════════`;
 
@@ -1700,7 +1931,7 @@ WEIGHT
   Range:        ${minW!==null?minW.toFixed(1)+' – '+maxW.toFixed(1)+' lb':'insufficient data'}
   Average:      ${avgW!==null?avgW.toFixed(1)+' lb':'—'}
   7-day delta:  ${wTrend!==null?(wTrend>=0?'+':'')+wTrend.toFixed(1)+' lb':'—'}
-  Dry wt target: 126–129 lb
+  Dry wt target: ${dryRangeText()}
 
 DAILY LOG
 ${lines}
@@ -1722,7 +1953,7 @@ ASSESSMENT
   ${avgSod!==null?avgSod>1800?'Mean sodium intake elevated — strict adherence to <1,500 mg/day target recommended.':avgSod>1500?'Mean sodium mildly above target — some dietary sodium excess detected.':'Mean sodium within daily target. Good compliance.':'Sodium data insufficient for weekly assessment.'}
 
 ──────────────────────────────────────────────
-28M — Shone complex / ACHD / HFpEF / Tikosyn
+${PROFILE.headline.trim()}
 ═══════════════════════════════════════════════`;
 
   document.getElementById('summaryText').textContent=summary;
@@ -1776,7 +2007,7 @@ async function handleLabUpload(input){
       const mt=e.target.result.split(';')[0].split(':')[1];
       const btn=document.querySelector('[for="labImageUpload"]');if(btn)btn.textContent='⏳ Parsing...';
       try{
-        const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:500,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:mt,data:base64}},{type:'text',text:`This is a lab result. Extract ONLY: Sodium, Potassium, Creatinine, BNP/NT-proBNP, TSH, Free T4. Return ONLY JSON: [{"key":"na|k|cr|bnp|tsh|ft4","label":"full name","value":"numeric string","unit":"unit string"},...]. Only include values that are clearly present. No commentary.`}]}]})});
+        const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:CLAUDE_MODEL,max_tokens:500,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:mt,data:base64}},{type:'text',text:`This is a lab result. Extract ONLY: Sodium, Potassium, Creatinine, BNP/NT-proBNP, TSH, Free T4. Return ONLY JSON: [{"key":"na|k|cr|bnp|tsh|ft4","label":"full name","value":"numeric string","unit":"unit string"},...]. Only include values that are clearly present. No commentary.`}]}]})});
         const data=await res.json();
         const raw=(data.content?.[0]?.text||'').replace(/```json|```/g,'').trim();
         const parsed=JSON.parse(raw);
@@ -1866,392 +2097,6 @@ function applyParsedLabs(found){
     document.body.appendChild(notice);setTimeout(()=>notice.remove(),2800);
   }
 }
-
-
-const HISTORY_WEIGHT=[
-  ['2024-09-14',133.6,'Post-ablation #1 (9/11). Likely IV fluid puffiness.'],['2024-09-15',132.0,'Post-ablation #1. -1.6 lb.'],['2024-09-16',131.2,'Post-ablation #1.'],['2024-09-17',129.8,'Post-ablation #1.'],['2024-09-18',129.8,'Post-ablation #1.'],['2024-09-19',130.2,'Post-ablation #1.'],['2024-09-20',130.0,'Post-ablation #1.'],['2024-09-21',130.8,'Post-ablation #1.'],['2024-09-22',130.2,'Post-ablation #1.'],['2024-09-23',130.0,'Post-ablation #1.'],['2024-09-24',129.2,'Post-ablation #1.'],['2024-09-25',128.2,'Post-ablation #1.'],
-  ['2024-10-05',127.8,'Prednisone started 9/27. s/p pred 50mg (9/29-10/2), pred 40mg (10/3). s/p methimazole 20mg.'],['2024-10-07',126.0,'Possible dry weight. d/c on methimazole 10mg daily, prednisone 30mg.'],['2024-10-08',126.6,''],['2024-10-09',127.4,''],['2024-10-10',127.4,''],['2024-10-11',126.6,''],['2024-10-12',127.2,''],['2024-10-13',127.6,''],['2024-10-14',128.8,''],['2024-10-16',127.4,''],['2024-10-17',134.7,'Ablation #2. Post-procedure weight w/ IV fluids.'],['2024-10-18',131.9,'Post-ablation #2.'],['2024-10-19',130.2,'Post-ablation #2.'],['2024-10-20',129.2,'Post-ablation #2.'],['2024-10-21',129.4,'Post-ablation #2.'],['2024-10-22',128.8,'Post-ablation #2.'],['2024-10-23',130.0,'Torsemide 100mg + extra K.'],['2024-10-24',129.6,''],['2024-10-25',130.2,''],['2024-10-26',130.6,'Torsemide 100mg + extra K.'],['2024-10-27',131.0,''],['2024-10-28',132.8,''],['2024-10-29',131.6,''],['2024-10-30',131.8,''],['2024-10-31',132.2,''],
-  ['2024-11-01',132.0,''],['2024-11-02',133.8,''],['2024-11-03',132.2,''],['2024-11-04',132.8,''],['2024-11-05',132.2,''],['2024-11-06',133.6,''],['2024-11-07',134.0,''],['2024-11-08',133.2,''],['2024-11-09',134.0,''],['2024-11-10',133.2,''],['2024-11-11',133.6,''],['2024-11-12',135.2,''],['2024-11-13',136.6,''],['2024-11-14',135.2,''],['2024-11-15',132.8,'Metolazone 2.5mg. -2.4 lb.'],['2024-11-16',134.6,'+1.8 lb.'],['2024-11-17',132.6,'Metolazone 2.5mg. -2.0 lb.'],['2024-11-18',133.0,'In hospital.'],['2024-11-19',134.0,'In hospital.'],['2024-11-20',134.9,'In hospital.'],['2024-11-21',136.2,'In hospital.'],['2024-11-22',134.8,'In hospital. -1.4 lb.'],['2024-11-23',136.0,'+1.2 lb.'],['2024-11-24',135.0,'-1.0 lb.'],['2024-11-25',137.2,'+2.2 lb.'],['2024-11-26',137.2,''],['2024-11-27',137.4,''],['2024-11-28',137.6,''],['2024-11-29',138.2,'+0.6 lb.'],['2024-11-30',137.6,'-0.6 lb.'],
-  ['2024-12-01',138.0,''],['2024-12-02',139.0,''],['2024-12-03',139.0,''],['2024-12-04',139.0,'Torsemide 120mg.'],['2024-12-05',138.4,'Torsemide 150mg.'],['2024-12-06',139.6,''],['2024-12-07',141.0,''],['2024-12-08',141.0,'Thyroidectomy today. Hydrocortisone 100mg IV.'],['2024-12-10',144.6,'+3.6 lb. Hydrocortisone 50mg q6h x24hrs.'],['2024-12-11',140.2,'-4.4 lb. Torsemide 140mg.'],['2024-12-12',142.6,'+2.4 lb. Torsemide 100mg, prednisone 30mg.'],['2024-12-13',141.8,'-0.8 lb. Torsemide 150mg, prednisone 25mg daily.'],['2024-12-14',142.4,'Torsemide 150mg.'],['2024-12-15',141.4,'Torsemide 150mg.'],['2024-12-16',142.4,'Torsemide 160mg. TSH 1.6 high sensitivity. Levo 100mcg started 12/9.'],['2024-12-17',142.2,'Torsemide 100mg, prednisone 20mg.'],['2024-12-18',142.4,'Torsemide 80mg. TSH 9.86.'],['2024-12-19',143.6,'Torsemide 60mg.'],['2024-12-20',142.6,'Torsemide 100mg.'],['2024-12-21',143.0,'Prednisone 15mg daily.'],['2024-12-22',142.8,'Levo switched to 100mcg 6x/week — FT4 slightly elevated at 1.98.'],['2024-12-23',143.6,''],['2024-12-24',143.8,''],['2024-12-25',144.2,'Started hydrocortisone 25mg AM / 15mg PM.'],['2024-12-26',146.2,''],['2024-12-27',146.2,''],['2024-12-28',147.6,'Hydrocortisone tapered to 15mg AM / 5mg PM.'],['2024-12-29',147.4,''],['2024-12-30',147.8,''],['2024-12-31',147.6,''],
-  ['2025-01-01',148.4,'Hydrocortisone 15mg daily.'],['2025-01-02',148.6,''],['2025-01-03',149.0,'Hydrocortisone 15mg AM / 5mg PM.'],['2025-01-04',149.2,''],['2025-01-05',148.6,''],['2025-01-06',148.0,''],['2025-01-07',147.8,'Torsemide 100mg.'],['2025-01-08',147.8,''],['2025-01-09',148.0,''],['2025-01-10',148.0,''],['2025-01-11',148.6,''],['2025-01-12',146.4,''],['2025-01-13',146.8,''],['2025-01-14',146.2,''],['2025-01-15',146.6,'Hydrocortisone tapered to 7.5mg AM / 2.5mg PM.'],['2025-01-16',146.6,''],['2025-01-17',146.0,''],['2025-01-18',146.0,''],['2025-01-19',146.0,''],['2025-01-20',146.0,''],['2025-01-21',146.8,''],['2025-01-22',146.0,''],['2025-01-23',147.0,''],['2025-01-24',147.4,'Hydrocortisone down to 5mg daily.'],['2025-01-25',146.0,''],['2025-01-26',144.6,''],['2025-01-27',144.4,'Last dose of hydrocortisone. Steroid course ended.'],['2025-01-28',144.6,''],['2025-01-29',144.8,''],['2025-01-30',144.4,'TSH 7.27. Levo reduced to 88mcg 6 days/wk.'],['2025-01-31',144.6,''],
-  ['2025-02-01',142.8,''],['2025-02-02',143.2,''],['2025-02-03',142.4,''],['2025-02-04',142.2,''],['2025-02-05',142.8,''],['2025-02-06',142.2,''],['2025-02-07',142.4,''],['2025-02-08',141.4,''],['2025-02-09',142.2,''],['2025-02-10',142.4,''],['2025-02-11',142.4,''],['2025-02-12',143.4,''],['2025-02-13',142.4,'TSH 9.93. Levo increased to 88mcg daily.'],['2025-02-14',142.2,''],['2025-02-15',143.2,''],['2025-02-16',143.2,''],['2025-02-17',142.4,''],['2025-02-18',142.2,''],['2025-02-19',142.0,''],['2025-02-20',142.0,''],['2025-02-21',141.8,''],['2025-02-22',141.2,''],['2025-02-23',140.8,''],['2025-02-24',141.2,''],['2025-02-25',140.8,''],['2025-02-26',140.6,''],['2025-02-27',140.8,''],['2025-02-28',140.2,''],
-  ['2025-03-01',140.4,''],['2025-03-02',140.0,''],['2025-03-03',140.6,''],['2025-03-04',139.6,''],['2025-03-05',139.4,''],
-  // Recovered from Apple Health — March 6 – April 15 2025
-  ['2025-03-06',138.8,''],['2025-03-07',138.6,''],['2025-03-08',138.8,''],['2025-03-09',138.2,''],['2025-03-10',138.2,''],
-  ['2025-03-11',137.8,''],['2025-03-12',138.0,''],['2025-03-13',137.6,''],['2025-03-14',137.6,''],['2025-03-15',137.2,''],
-  ['2025-03-16',137.0,''],['2025-03-17',136.6,''],['2025-03-18',137.2,''],['2025-03-19',136.4,''],['2025-03-20',136.6,''],
-  ['2025-03-21',136.6,''],['2025-03-22',136.4,'Torsemide 80mg.'],['2025-03-23',138.0,'Torsemide 80mg.'],
-  ['2025-03-24',135.0,'Torsemide 100mg for day.'],['2025-03-25',135.2,'Torsemide 40mg eve.'],
-  ['2025-03-26',134.8,'Torsemide 40mg eve.'],['2025-03-27',135.6,'Torsemide 50mg eve.'],
-  ['2025-03-28',135.0,''],['2025-03-29',134.6,''],['2025-03-30',135.0,''],['2025-03-31',135.2,''],
-  ['2025-04-01',134.2,''],['2025-04-02',134.8,'Pre-trip baseline. Travel day EWR.'],
-  ['2025-04-09',137.0,'Post-trip.'],['2025-04-10',136.6,''],['2025-04-11',136.4,''],
-  ['2025-04-12',135.6,''],['2025-04-13',135.2,''],['2025-04-14',134.4,''],['2025-04-15',133.4,''],
-];
-
-function runBuiltInImport(){
-  const btn=document.getElementById('importHistoryBtn');
-  btn.textContent='Importing...';btn.disabled=true;
-  try{
-    let all=getAllDays();let imported=0,skipped=0;
-    HISTORY_WEIGHT.forEach(([date,weight,notes])=>{
-      if(all[date]&&all[date].weightAM){skipped++;return;}
-      const existing=all[date]||{};
-      all[date]={...existing,weightAM:String(weight),weightPrior:existing.weightPrior||'',notes:notes&&!existing.notes?notes:existing.notes||'',edema:existing.edema||'',funcStatus:existing.funcStatus||'',symptoms:existing.symptoms||[],diuretics:existing.diuretics||[],fluids:existing.fluids||[],outputs:existing.outputs||[],bms:existing.bms||[],meals:existing.meals||[],exercise:existing.exercise||[],labs:existing.labs||{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}};
-      imported++;
-    });
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(all));
-    drawWeightChart();updateProgressTab();
-    btn.textContent=`✓ ${imported} days loaded!`;btn.className='import-btn done';
-    setTimeout(()=>{btn.textContent='History loaded ✓';btn.disabled=true;},3000);
-  }catch(e){btn.textContent='Error — try again';btn.disabled=false;console.error(e);}
-}
-
-// Trip data April 2-8
-const TRIP_DAYS={
-  '2025-04-02':{weightAM:'134.8',weightPrior:'',notes:'Travel day to EWR. Baseline weight 134.8 lb pre-trip. Not dry weight — steroid belly residual.',diuretics:[],fluids:[],outputs:[],bms:[],meals:[]},
-  '2025-04-03':{weightAM:'',weightPrior:'134.8',notes:'Travel EWR→SAV. High sodium day (~4,200mg). ~2,050 kcal. Expected fluid retention 2-4 lbs.',diuretics:[],fluids:[{id:801,oz:'12',name:'Pickle House tomato juice United Airlines',nutrition:{kcal:50,sodium_mg:600,carbs_g:10,protein_g:2,fat_g:0}}],outputs:[],bms:[],meals:[{id:901,name:"Lunch — EWR Nonna's",foods:[{fid:9001,name:'2 slices pizza (EWR Nonna\'s)',kcal:'600',sod:'1200',carb:'80',prot:'24',fat:'20'},{fid:9002,name:'Wedge salad with lemon vinaigrette',kcal:'200',sod:'300',carb:'12',prot:'6',fat:'14'}]},{id:902,name:'Dinner — Flying Monk SAV',foods:[{fid:9003,name:'Pad Thai (Flying Monk SAV)',kcal:'900',sod:'1500',carb:'110',prot:'28',fat:'30'},{fid:9004,name:'Fried vegetable dumplings',kcal:'300',sod:'600',carb:'36',prot:'8',fat:'12'}]}]},
-  '2025-04-04':{weightAM:'',weightPrior:'',notes:'Savannah + Jekyll Island. ~3,120mg Na / ~2,400 kcal.',diuretics:[],fluids:[{id:801,oz:'16',name:'Savannah Sweet Tea bottle',nutrition:{kcal:150,sodium_mg:50,carbs_g:38,protein_g:0,fat_g:0}},{id:802,oz:'8',name:'Cranberry club soda w/ lime',nutrition:{kcal:100,sodium_mg:20,carbs_g:24,protein_g:0,fat_g:0}}],outputs:[],bms:[],meals:[{id:901,name:'Breakfast — Hyatt Regency SAV',foods:[{fid:9001,name:'3 slices toast w/ butter',kcal:'450',sod:'500',carb:'54',prot:'9',fat:'18'},{fid:9002,name:'Fresh fruit',kcal:'100',sod:'0',carb:'25',prot:'1',fat:'0'}]},{id:902,name:'Lunch — Corridor Z Kitchen Jekyll Island',foods:[{fid:9003,name:'Garden salad no egg honey vinaigrette',kcal:'250',sod:'300',carb:'20',prot:'4',fat:'14'},{fid:9004,name:'Fries w/ BBQ sauce',kcal:'300',sod:'400',carb:'42',prot:'4',fat:'12'}]},{id:903,name:'Snack',foods:[{fid:9005,name:"6 glazed pecans Buc-ee's",kcal:'250',sod:'50',carb:'18',prot:'3',fat:'18'}]},{id:904,name:"Dinner — Pirates House SAV",foods:[{fid:9006,name:'Chicken gumbo',kcal:'300',sod:'1000',carb:'28',prot:'22',fat:'10'},{fid:9007,name:'2 biscuits honey butter + orange marmalade',kcal:'500',sod:'800',carb:'62',prot:'8',fat:'22'}]}]},
-  '2025-04-05':{weightAM:'',weightPrior:'',notes:"Savannah. Highest sodium day (~4,560mg). ~2,480 kcal. Annie O's dinner was high Na.",diuretics:[],fluids:[{id:801,oz:'8',name:"Pink lemonade 1/2 glass Vinnie's",nutrition:{kcal:80,sodium_mg:10,carbs_g:21,protein_g:0,fat_g:0}},{id:802,oz:'16',name:"Sweet tea Annie O's",nutrition:{kcal:150,sodium_mg:50,carbs_g:38,protein_g:0,fat_g:0}}],outputs:[],bms:[],meals:[{id:901,name:'Breakfast — Hyatt room service',foods:[{fid:9001,name:'2 slices bacon',kcal:'100',sod:'300',carb:'0',prot:'7',fat:'8'},{fid:9002,name:'Toast w/ butter',kcal:'300',sod:'400',carb:'36',prot:'6',fat:'14'}]},{id:902,name:"Lunch — Vinnie's Van Go Go SAV",foods:[{fid:9003,name:'Pizza slice green + black olives',kcal:'350',sod:'800',carb:'42',prot:'14',fat:'14'},{fid:9004,name:'6 mini Byrd cookies',kcal:'150',sod:'100',carb:'22',prot:'2',fat:'6'}]},{id:903,name:"Dinner — Annie O's Kitchen",foods:[{fid:9005,name:'Jumbo chicken strips',kcal:'600',sod:'1200',carb:'32',prot:'42',fat:'24'},{fid:9006,name:'BBQ sauce',kcal:'150',sod:'300',carb:'34',prot:'1',fat:'1'},{fid:9007,name:'Mac and cheese side',kcal:'400',sod:'800',carb:'48',prot:'14',fat:'18'},{fid:9008,name:'Baked beans side',kcal:'200',sod:'600',carb:'38',prot:'8',fat:'2'}]}]},
-  '2025-04-06':{weightAM:'',weightPrior:'',notes:'Hilton Head. Highest calorie day (~3,660 kcal / ~5,010mg Na). Large dinner Ombra Italian.',diuretics:[],fluids:[{id:801,oz:'4',name:"Apple juice 1/2 glass Gringo's Diner",nutrition:{kcal:60,sodium_mg:10,carbs_g:15,protein_g:0,fat_g:0}},{id:802,oz:'8',name:'Cranberry club soda w/ lime Sandbar',nutrition:{kcal:100,sodium_mg:20,carbs_g:24,protein_g:0,fat_g:0}},{id:803,oz:'8',name:'Ginger Ale Ombra Italian',nutrition:{kcal:80,sodium_mg:25,carbs_g:21,protein_g:0,fat_g:0}}],outputs:[],bms:[],meals:[{id:901,name:"Breakfast — Gringo's Diner HH",foods:[{fid:9001,name:"3 silver dollar choc chip pancakes w/ Smucker's syrup",kcal:'400',sod:'500',carb:'60',prot:'8',fat:'12'}]},{id:902,name:'Lunch app — Sandbar Colony Plaza',foods:[{fid:9002,name:'1/2 soft pretzel w/ beer cheese',kcal:'400',sod:'900',carb:'52',prot:'12',fat:'16'}]},{id:903,name:'Lunch main — Sandbar',foods:[{fid:9003,name:'Caribbean chicken w/ jasmine rice, fries, mango salsa',kcal:'1000',sod:'1500',carb:'110',prot:'52',fat:'28'}]},{id:904,name:'Dinner — Ombra Italian HH',foods:[{fid:9004,name:'Panzanella alla Toscana',kcal:'300',sod:'400',carb:'28',prot:'8',fat:'16'},{fid:9005,name:'2 slices focaccia w/ EVOO dip',kcal:'300',sod:'300',carb:'36',prot:'6',fat:'14'},{fid:9006,name:'Fusilli alla Puttanesca',kcal:'800',sod:'1200',carb:'96',prot:'22',fat:'24'}]},{id:905,name:'Dessert',foods:[{fid:9007,name:'Turoni birthday cake chocolate slice',kcal:'400',sod:'200',carb:'56',prot:'6',fat:'18'}]}]},
-  '2025-04-07':{weightAM:'',weightPrior:'',notes:'HH→Charleston. ~4,060mg Na / ~2,120 kcal. O-Ku high Na from miso + soy.',diuretics:[],fluids:[{id:801,oz:'8',name:'Gold Peak sweet tea Tide Me Over Disney HH',nutrition:{kcal:150,sodium_mg:50,carbs_g:38,protein_g:0,fat_g:0}},{id:802,oz:'8',name:'Fresh lemonade Charleston N Market',nutrition:{kcal:120,sodium_mg:10,carbs_g:30,protein_g:0,fat_g:0}},{id:803,oz:'8',name:'Cranberry club soda O-Ku Sushi',nutrition:{kcal:80,sodium_mg:20,carbs_g:20,protein_g:0,fat_g:0}}],outputs:[],bms:[],meals:[{id:901,name:'Breakfast — Tide Me Over Disney HH',foods:[{fid:9001,name:"Mickey waffle hollowed out w/ Smucker's syrup",kcal:'400',sod:'500',carb:'58',prot:'8',fat:'12'},{fid:9002,name:'2 slices bacon',kcal:'100',sod:'300',carb:'0',prot:'7',fat:'8'}]},{id:902,name:'Lunch — Magnolia Plantation Peacock Cafe',foods:[{fid:9003,name:'Turkey BLT (1/4 eaten)',kcal:'200',sod:'400',carb:'18',prot:'12',fat:'8'},{fid:9004,name:'Carolina BBQ chips 3/4 bag',kcal:'300',sod:'400',carb:'38',prot:'4',fat:'14'},{fid:9005,name:'Pepper Palace samples 1T',kcal:'15',sod:'80',carb:'3',prot:'0',fat:'0'}]},{id:903,name:'Dinner — O-Ku Sushi Charleston',foods:[{fid:9006,name:'Sunomono salad',kcal:'100',sod:'300',carb:'16',prot:'4',fat:'2'},{fid:9007,name:'Miso soup',kcal:'50',sod:'800',carb:'6',prot:'4',fat:'2'},{fid:9008,name:'1/2 spicy salmon + 1/2 eel fortune + 1/2 sweet potato roll',kcal:'500',sod:'1200',carb:'72',prot:'20',fat:'14'}]}]},
-  '2025-04-08':{weightAM:'',weightPrior:'',notes:"Last trip day / travel home. Kiss Cafe breakfast (best bagels in SC). Rodney Scott's BBQ lunch. Light dinner travel. Begin low Na reset tomorrow.",diuretics:[],fluids:[{id:801,oz:'12',name:"Coca-Cola small fountain Rodney Scott's",nutrition:{kcal:140,sodium_mg:45,carbs_g:38,protein_g:0,fat_g:0}}],outputs:[],bms:[],meals:[{id:901,name:'Breakfast — Kiss Cafe Charleston',foods:[{fid:9001,name:'The Long Islander bagel sandwich (Kiss Cafe)',kcal:'550',sod:'900',carb:'62',prot:'28',fat:'18'},{fid:9002,name:'Biscuits (Kiss Cafe)',kcal:'350',sod:'500',carb:'44',prot:'8',fat:'16'},{fid:9003,name:'Potatoes (Kiss Cafe)',kcal:'200',sod:'300',carb:'38',prot:'4',fat:'6'}]},{id:902,name:"Lunch — Rodney Scott's BBQ",foods:[{fid:9004,name:"Rodney Scott's — 2.5 chicken tenders + few bites mac & cheese + 1/4 cornbread + 1-2T BBQ sauce",kcal:'650',sod:'1100',carb:'52',prot:'38',fat:'22'}]},{id:903,name:'Snack',foods:[{fid:9005,name:'1/2 scoop River Street sweet peach gelato',kcal:'120',sod:'30',carb:'20',prot:'2',fat:'4'}]},{id:904,name:'Dinner — travel',foods:[{fid:9006,name:'Few BK fries + 2 chicken nuggets',kcal:'250',sod:'450',carb:'34',prot:'8',fat:'10'}]}]},
-};
-
-// ════════════════════════════════════════════════════════════════════════
-// RECOVERED DAILY LOGS — from Apple Notes
-// Mar 7 – Apr 1 + select earlier dates (Feb, Nov)
-// Baked in permanently so they survive any localStorage wipe
-// ════════════════════════════════════════════════════════════════════════
-const RECOVERED_DAYS={
-  '2025-03-30':{weightAM:'135',weightPrior:'134.6',notes:'Legs heavy AM. Torsemide 50mg 8:33pm. Low sodium day ~1,380-1,480mg.',
-    diuretics:[{time:'20:33',drug:'Torsemide',dose:'50'}],
-    fluids:[{oz:'12',name:'Water (6AM)'},{oz:'4',name:'Water (3AM)'},{oz:'6',name:'Water'},{oz:'12',name:'Honest Kids Fruit Punch',nutrition:{kcal:35,sodium_mg:10,carbs_g:9,protein_g:0,fat_g:0}},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'12',name:'Sprite Tea',nutrition:{kcal:90,sodium_mg:30,carbs_g:22,protein_g:0,fat_g:0}},{oz:'6',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'}],
-    outputs:[{time:'03:00',vol:'150'},{time:'05:00',vol:'150'},{time:'07:44',vol:'150'},{time:'12:19',vol:'150'},{time:'16:34',vol:'150'},{time:'18:33',vol:'150'},{time:'21:59',vol:'300'},{time:'22:40',vol:'300'}],
-    bms:[{time:'12:00'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Strathgarry Cold Smoked Scottish Salmon + 16 red grapes',kcal:'120',sod:'480',carb:'16',prot:'12',fat:'3'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Lunch (logged)',kcal:'300',sod:'660',carb:'30',prot:'19',fat:'5'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:'Rice Krispy Treat homestyle original',kcal:'130',sod:'135',carb:'26',prot:'1',fat:'3'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:'Homemade thin crust pizza (1/2 WF crust, DeLallo sauce, mozzarella, 3 Creminelli pepperoni)',kcal:'225',sod:'470',carb:'25',prot:'12',fat:'10'}]},
-      {id:5,name:'Dessert',foods:[{fid:5,name:'1 Cadbury egg',kcal:'150',sod:'25',carb:'20',prot:'2',fat:'6'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-29':{weightAM:'134.6',weightPrior:'135',notes:'Severe fatigue/hypersomnolence, slept until noon, nap 2:15-4:15pm. Cold intolerance. Recent levo dose adjustment. Na 1,635mg — above target.',
-    symptoms:['Fatigue','Increased thirst'],
-    diuretics:[{time:'20:08',drug:'Torsemide',dose:'50'}],
-    fluids:[{oz:'60',name:'Water (total)'},{oz:'16',name:'Orange juice',nutrition:{kcal:210,sodium_mg:10,carbs_g:50,protein_g:3,fat_g:0}},{oz:'7.5',name:'Sprite',nutrition:{kcal:90,sodium_mg:30,carbs_g:24,protein_g:0,fat_g:0}}],
-    outputs:[{time:'12:19',vol:'300'},{time:'16:22',vol:'300'},{time:'17:52',vol:'150'},{time:'19:03',vol:'300'},{time:'21:02',vol:'300'},{time:'21:52',vol:'300'},{time:'22:26',vol:'300'}],
-    bms:[{time:'12:00'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Quaker Chewy 25% Less Sugar Choc Chip Bar',kcal:'100',sod:'90',carb:'18',prot:'2',fat:'3'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Turkey Sub + Egg Noodle Soup',kcal:'540',sod:'730',carb:'65',prot:'28',fat:'14'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:'20 seedless red grapes',kcal:'70',sod:'0',carb:'18',prot:'1',fat:'0'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:'Homemade Yaki Udon (no vegetables)',kcal:'500',sod:'645',carb:'70',prot:'10',fat:'22'}]},
-      {id:5,name:'Dessert',foods:[{fid:5,name:'Oat Milk Vanilla Drink',kcal:'180',sod:'170',carb:'19',prot:'3',fat:'9'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-28':{weightAM:'135',weightPrior:'135.6',notes:'Heavy feeling legs AM. Low intake day. Torsemide 50mg 7:45pm.',
-    symptoms:['Fatigue'],
-    diuretics:[{time:'19:45',drug:'Torsemide',dose:'50'}],
-    fluids:[{oz:'6',name:'Honest Kids Fruit Punch',nutrition:{kcal:35,sodium_mg:10,carbs_g:9,protein_g:0,fat_g:0}},{oz:'6',name:'Honest Kids Fruit Punch',nutrition:{kcal:35,sodium_mg:10,carbs_g:9,protein_g:0,fat_g:0}},{oz:'8',name:'Water'},{oz:'4',name:'Water'},{oz:'4',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'7.5',name:'Sprite',nutrition:{kcal:90,sodium_mg:30,carbs_g:24,protein_g:0,fat_g:0}},{oz:'5',name:'Water'}],
-    outputs:[{time:'01:30',vol:'50'},{time:'03:30',vol:'50'},{time:'08:00',vol:'300'},{time:'09:57',vol:'150'},{time:'13:50',vol:'300'},{time:'16:05',vol:'150'},{time:'19:10',vol:'300'},{time:'20:28',vol:'300'},{time:'21:00',vol:'300'},{time:'21:34',vol:'300'},{time:'22:12',vol:'300'},{time:'23:14',vol:'300'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'2 oz Scottish smoked salmon',kcal:'80',sod:'540',carb:'0',prot:'12',fat:'4'}]},
-      {id:2,name:'Snack',foods:[{fid:2,name:'12 seedless red grapes + 2 cornichon',kcal:'55',sod:'60',carb:'14',prot:'0',fat:'0'}]},
-      {id:3,name:'Lunch',foods:[{fid:3,name:'Chinese steamed chicken w/ mango sauce + white rice + hot & sour soup 3/4 cup',kcal:'400',sod:'600',carb:'55',prot:'28',fat:'8'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:'Homemade thin crust pizza — 1/2 WF crust, Botticelli sauce, 365 mozzarella, 3 Creminelli pepperoni',kcal:'300',sod:'550',carb:'30',prot:'14',fat:'12'}]},
-      {id:5,name:'Dessert',foods:[{fid:5,name:'1/2 Cadbury Egg',kcal:'75',sod:'12',carb:'10',prot:'1',fat:'3'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-27':{weightAM:'135.6',weightPrior:'134.8',notes:'Heavy calves bilateral, itchy right leg, ear fullness. Mildly net positive. Torsemide 50mg — suboptimal response. Na ~1,530mg.',
-    symptoms:['Fatigue','Lightheadedness'],
-    diuretics:[{time:'20:15',drug:'Torsemide',dose:'50'}],
-    fluids:[{oz:'16',name:'Water'},{oz:'12',name:'Water'},{oz:'6',name:'Water'},{oz:'4',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'}],
-    outputs:[{time:'01:30',vol:'150'},{time:'03:30',vol:'300'},{time:'07:34',vol:'300'},{time:'11:45',vol:'150'},{time:'14:55',vol:'150'},{time:'16:59',vol:'150'},{time:'20:59',vol:'300'},{time:'21:38',vol:'300'},{time:'22:30',vol:'300'},{time:'23:28',vol:'300'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'1/2 plain bagel scooped + 1 tsp cream cheese + 1 oz smoked salmon + Quaker Chewy bar',kcal:'270',sod:'730',carb:'38',prot:'14',fat:'6'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Homemade low-sodium Rice-A-Roni (rice + egg noodles + Jayuss seasoning)',kcal:'310',sod:'150',carb:'58',prot:'8',fat:'4'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:'Steamed chicken w/ mango drizzle + 3 eel cucumber rolls + 1 vegetable gyoza + 1 bite smoked salmon roll + 3T hot & sour soup + 1 spoon white rice',kcal:'620',sod:'700',carb:'72',prot:'30',fat:'18'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-26':{weightAM:'134.8',weightPrior:'135.2',notes:'Heavy legs, reduced thirst — very low intake 44oz. Only 1 void from 40mg Torsemide vs usual 3-4 from 80mg. Na ~865-1,010mg — good day.',
-    symptoms:['Fatigue'],
-    diuretics:[{time:'20:30',drug:'Torsemide',dose:'40'}],
-    fluids:[{oz:'8',name:"Mott's Apple Juice",nutrition:{kcal:120,sodium_mg:15,carbs_g:28,protein_g:0,fat_g:0}},{oz:'16',name:'Water'},{oz:'4',name:'Water'},{oz:'7.5',name:'Sprite',nutrition:{kcal:90,sodium_mg:30,carbs_g:24,protein_g:0,fat_g:0}},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'}],
-    outputs:[{time:'09:25',vol:'300'},{time:'12:43',vol:'150'},{time:'15:45',vol:'150'},{time:'21:51',vol:'300'}],
-    bms:[{time:'12:45'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'10 grapes',kcal:'35',sod:'0',carb:'9',prot:'0',fat:'0'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Homemade turkey sub',kcal:'270',sod:'450',carb:'32',prot:'18',fat:'6'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:'Popchips Sea Salt 1 bag',kcal:'100',sod:'75',carb:'18',prot:'2',fat:'3'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:'2 chicken tenders + 1/2 cup low-sodium chicken rice',kcal:'320',sod:'420',carb:'28',prot:'28',fat:'10'}]},
-      {id:5,name:'Dessert',foods:[{fid:5,name:'1 Cadbury egg',kcal:'150',sod:'25',carb:'20',prot:'2',fat:'6'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-25':{weightAM:'135.2',weightPrior:'135',notes:'Torsemide 40mg 7:35pm. Evening calf heaviness, tummy distended/puffy. Na ~650-800mg — excellent day. Stable to mildly positive.',
-    symptoms:['Fatigue'],
-    diuretics:[{time:'19:35',drug:'Torsemide',dose:'40'}],
-    fluids:[{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'5',name:"Walker's Japanese Sparkling Peach Soda",nutrition:{kcal:40,sodium_mg:10,carbs_g:10,protein_g:0,fat_g:0}},{oz:'6',name:"Mott's Apple Juice",nutrition:{kcal:90,sodium_mg:10,carbs_g:21,protein_g:0,fat_g:0}},{oz:'8',name:'Moshi Sparkling Water Fuji Apple + Concord Grape',nutrition:{kcal:0,sodium_mg:10,carbs_g:0,protein_g:0,fat_g:0}},{oz:'7.5',name:'Sprite',nutrition:{kcal:90,sodium_mg:30,carbs_g:24,protein_g:0,fat_g:0}}],
-    outputs:[{time:'05:30',vol:'300'},{time:'07:40',vol:'150'},{time:'10:26',vol:'300'},{time:'14:50',vol:'300'},{time:'17:50',vol:'150'},{time:'20:55',vol:'300'},{time:'21:42',vol:'300'},{time:'23:10',vol:'150'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Quaker Chewy 25% Less Sugar Choc Chip Bar + 2 Krispy Kreme Glazed Dots',kcal:'200',sod:'120',carb:'36',prot:'3',fat:'6'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Homemade turkey sub (semolina roll, homemade turkey, dijon, habanero relish, pickle chips)',kcal:'270',sod:'280',carb:'32',prot:'18',fat:'5'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:'Popchips Sea Salt + 6 black grapes',kcal:'120',sod:'75',carb:'22',prot:'2',fat:'3'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:"Spaghetti + 1/4 cup Hunt's No Salt Added Tomato Sauce",kcal:'250',sod:'45',carb:'48',prot:'8',fat:'2'}]},
-      {id:5,name:'Dessert',foods:[{fid:5,name:"1 mini Hershey's + 1/2 cup Friendship No Salt Added Cottage Cheese + 6 grapes",kcal:'140',sod:'80',carb:'14',prot:'10',fat:'5'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-24':{weightAM:'135',weightPrior:'138',notes:'-3.0 lb drop. Torsemide 20mg AM + 80mg PM. Restaurant day at By Antidote — Na ~2,000-2,900mg estimated. Big diuresis day.',
-    diuretics:[{time:'08:10',drug:'Torsemide',dose:'20'},{time:'20:39',drug:'Torsemide',dose:'80'}],
-    fluids:[{oz:'6',name:'Water'},{oz:'10',name:'Water'},{oz:'4',name:'Harney & Sons Organic Peach Iced Tea',nutrition:{kcal:0,sodium_mg:0,carbs_g:0,protein_g:0,fat_g:0}},{oz:'8',name:'Water'},{oz:'4',name:'Water'},{oz:'10',name:'Cranberry/club soda',nutrition:{kcal:50,sodium_mg:20,carbs_g:12,protein_g:0,fat_g:0}},{oz:'16.9',name:'Water'},{oz:'10',name:'Water'},{oz:'4',name:'Water'}],
-    outputs:[{time:'00:15',vol:'300'},{time:'04:30',vol:'300'},{time:'07:30',vol:'300'},{time:'10:06',vol:'300'},{time:'10:30',vol:'150'},{time:'12:45',vol:'300'},{time:'16:00',vol:'300'},{time:'19:52',vol:'300'},{time:'22:08',vol:'700'}],
-    bms:[{time:'10:06'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Homemade semolina roll + 1-1.5oz smoked salmon + apple juice bottle',kcal:'270',sod:'510',carb:'55',prot:'13',fat:'4'}]},
-      {id:2,name:'Lunch — By Antidote',foods:[{fid:2,name:'Cucumber salad (5-6 pieces) + 2 scallion pancakes + shredded chicken w/ peppers (~8 pieces) + 3 scoops mustard green fried rice',kcal:'700',sod:'1150',carb:'88',prot:'30',fat:'25'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:'Spaghetti 2 small servings + restaurant tomato sauce 1/4 cup + pasta fagioli small portion',kcal:'360',sod:'720',carb:'62',prot:'11',fat:'5'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-23':{weightAM:'138',weightPrior:'136.4',notes:'+1.6 lb. Torsemide 20mg AM + 60mg PM. Restaurant day. Na ~1,000-1,200mg estimated. 2 BMs.',
-    diuretics:[{time:'09:15',drug:'Torsemide',dose:'20'},{time:'20:45',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'7',name:'Water'},{oz:'3',name:'Water'},{oz:'2',name:'Iced Peach Tea',nutrition:{kcal:0,sodium_mg:0,carbs_g:0,protein_g:0,fat_g:0}},{oz:'12',name:'Water'},{oz:'10',name:"Martinelli's Sparkling Apple Juice",nutrition:{kcal:140,sodium_mg:10,carbs_g:34,protein_g:0,fat_g:0}},{oz:'8',name:'Harney & Sons Iced Peach Tea',nutrition:{kcal:0,sodium_mg:0,carbs_g:0,protein_g:0,fat_g:0}},{oz:'8',name:'Water'},{oz:'8',name:'Moshi Asian Sparkling Water',nutrition:{kcal:0,sodium_mg:10,carbs_g:0,protein_g:0,fat_g:0}},{oz:'8',name:'Yuzu Peach Sparkling Water',nutrition:{kcal:0,sodium_mg:10,carbs_g:0,protein_g:0,fat_g:0}},{oz:'6',name:'Water'},{oz:'4',name:'Water'}],
-    outputs:[{time:'04:50',vol:'300'},{time:'08:30',vol:'300'},{time:'11:00',vol:'150'},{time:'13:06',vol:'300'},{time:'17:35',vol:'300'},{time:'21:40',vol:'300'},{time:'22:24',vol:'300'},{time:'23:11',vol:'500'}],
-    bms:[{time:'09:30'},{time:'14:19'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Quaker Chewy 25% Less Sugar Choc Chip Bar + 11 black seedless grapes',kcal:'138',sod:'90',carb:'26',prot:'3',fat:'3'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Homemade turkey sub (low Na bread, homemade turkey, pickles, relish, dijon) + Popchips Sea Salt',kcal:'370',sod:'225',carb:'50',prot:'20',fat:'8'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:'WF thin crust pizza 1/3 (Botticelli sauce, WF mozzarella, corn, rotisserie chicken 65mg, 2-3 kalamata olives) + 1/2 cup farfalle + Mia Cucina sauce + ricotta + burrata 1/2',kcal:'580',sod:'780',carb:'68',prot:'26',fat:'22'}]},
-      {id:4,name:'Dessert',foods:[{fid:4,name:'12 black seedless grapes',kcal:'50',sod:'0',carb:'13',prot:'0',fat:'0'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-22':{weightAM:'136.4',weightPrior:'136.6',notes:'Net negative -600mL. Strong diuretic response from 60mg Torsemide — clustered nighttime voids. Heavy legs → resolved overnight. Na ~1,100mg.',
-    diuretics:[{time:'20:00',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'55',name:'Water (total ~1,650mL)'}],
-    outputs:[{time:'07:50',vol:'700'},{time:'10:33',vol:'150'},{time:'11:57',vol:'150'},{time:'13:08',vol:'300'},{time:'15:33',vol:'150'},{time:'21:00',vol:'150'},{time:'22:17',vol:'700'},{time:'23:11',vol:'500'},{time:'23:54',vol:'300'}],
-    bms:[{time:'12:00'}],
-    meals:[
-      {id:1,name:'All meals',foods:[{fid:1,name:'Daily total — logged',kcal:'1000',sod:'1100',carb:'130',prot:'35',fat:'30'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-21':{weightAM:'136.6',weightPrior:'136.6',notes:'Stable weight. Torsemide 20mg AM + 60mg PM. Japanese food lunch.',
-    diuretics:[{time:'08:30',drug:'Torsemide',dose:'20'},{time:'20:06',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'5',name:'Water (3:30am)'},{oz:'5',name:'Water (5:30am)'},{oz:'7',name:'Water'},{oz:'6',name:'Water'},{oz:'6',name:'Honest Kids Super Fruit Punch',nutrition:{kcal:35,sodium_mg:10,carbs_g:9,protein_g:0,fat_g:0}},{oz:'25',name:'Water'},{oz:'10',name:'Water'},{oz:'9',name:'Water'},{oz:'6',name:'Honest Kids Fruit Punch',nutrition:{kcal:35,sodium_mg:10,carbs_g:9,protein_g:0,fat_g:0}}],
-    outputs:[{time:'06:45',vol:'500'},{time:'11:23',vol:'150'},{time:'14:04',vol:'150'},{time:'21:48',vol:'500'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'3 Krispy Kreme Glazed Dots',kcal:'210',sod:'135',carb:'36',prot:'3',fat:'8'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'3 Japanese steamed vegetable dumplings + 5 cucumber seaweed rolls + 1 tsp low-sodium soy sauce',kcal:'265',sod:'476',carb:'38',prot:'10',fat:'5'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:'5oz WF Atlantic Wild Cod (breaded matzo/cornmeal) + 1/4 cup tomatillo chili salsa + corn kernels + 18 homemade corn tortilla chips + Crema Mexicana + 1 Siete corn tortilla',kcal:'580',sod:'360',carb:'78',prot:'36',fat:'18'}]},
-      {id:4,name:'Dessert',foods:[{fid:4,name:'2 mini Hershey bars (1 dark, 1 milk)',kcal:'84',sod:'20',carb:'10',prot:'1',fat:'5'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-20':{weightAM:'136.6',weightPrior:'136.4',notes:'+0.2 lb. Torsemide 20mg AM + 60mg PM. Net -83mL — near neutral/negative. Na ~1,130mg. Strong diuretic response overnight.',
-    diuretics:[{time:'08:34',drug:'Torsemide',dose:'20'},{time:'21:03',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'8',name:'Water'},{oz:'10',name:'Evolution OJ',nutrition:{kcal:130,sodium_mg:0,carbs_g:30,protein_g:2,fat_g:0}},{oz:'6',name:'Honest Kids Fruit Punch',nutrition:{kcal:35,sodium_mg:10,carbs_g:9,protein_g:0,fat_g:0}},{oz:'5',name:'Water'},{oz:'8',name:'Water'},{oz:'12',name:'Coke (small)',nutrition:{kcal:140,sodium_mg:45,carbs_g:38,protein_g:0,fat_g:0}},{oz:'10',name:'Water'},{oz:'16.9',name:'Water'},{oz:'8',name:'Water'},{oz:'5',name:'Water'}],
-    outputs:[{time:'10:20',vol:'500'},{time:'11:20',vol:'300'},{time:'14:19',vol:'150'},{time:'15:43',vol:'150'},{time:'18:51',vol:'500'},{time:'22:12',vol:'700'},{time:'22:55',vol:'300'},{time:'23:40',vol:'300'}],
-    bms:[{time:'13:30'},{time:'14:19'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Quaker Chewy 25% Less Sugar Choc Chip Bar',kcal:'100',sod:'90',carb:'18',prot:'2',fat:'3'}]},
-      {id:2,name:'Lunch — Wendy\'s',foods:[{fid:2,name:"Wendy's 4pc chicken nuggets + unsalted junior fries + 1 tsp Open Pit BBQ + 1 tbsp ketchup + small Coke",kcal:'450',sod:'640',carb:'58',prot:'18',fat:'16'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:'Black seedless grapes + 3/4 cup farfalle + Kerrygold butter + Mia Cucina tomato sauce + Galbani ricotta + Flora Parm/Asiago shake',kcal:'520',sod:'370',carb:'78',prot:'16',fat:'14'}]},
-      {id:4,name:'Dessert',foods:[{fid:4,name:"Outshine Grape Pop 1/8 + Hershey's dark mini + Hershey's milk mini",kcal:'150',sod:'30',carb:'22',prot:'2',fat:'6'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'Levothyroxine 75mcg at 7:40pm; Torsemide 20mg 8:34am + 60mg 9:03pm; K 100mEq; Eplerenone 150mg'}},
-
-  '2025-03-15':{weightAM:'137.2',weightPrior:'137.6',notes:'Torsemide 20mg 9AM + 60mg 8:26pm. Pizza lunch + simple dinner.',
-    diuretics:[{time:'09:00',drug:'Torsemide',dose:'20'},{time:'20:26',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'8',name:'Water'},{oz:'4',name:"Mott's Apple Juice",nutrition:{kcal:60,sodium_mg:10,carbs_g:14,protein_g:0,fat_g:0}},{oz:'8',name:'Evolution OJ',nutrition:{kcal:130,sodium_mg:0,carbs_g:30,protein_g:2,fat_g:0}},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'7.5',name:'Sprite',nutrition:{kcal:90,sodium_mg:30,carbs_g:24,protein_g:0,fat_g:0}},{oz:'7.5',name:'Ginger Ale',nutrition:{kcal:80,sodium_mg:25,carbs_g:21,protein_g:0,fat_g:0}},{oz:'8',name:'Gatorade Electrolyte Water'},{oz:'6',name:'Water'},{oz:'8',name:'Water'}],
-    outputs:[{time:'07:00',vol:'500'},{time:'10:00',vol:'150'},{time:'12:00',vol:'700'},{time:'14:30',vol:'500'},{time:'17:28',vol:'300'},{time:'20:26',vol:'300'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'1 oz smoked salmon with lemon juice',kcal:'40',sod:'540',carb:'0',prot:'6',fat:'2'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'75% WF Organic Thin & Crispy Pizza (50g crust, Botticelli sauce, 365 cheese)',kcal:'280',sod:'350',carb:'38',prot:'12',fat:'8'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:"1/16 Nature's Promise sesame bread + 1T WF unsalted PB + 1 slice no-salt turkey Boar's Head + 60% Simply Asia sesame teriyaki noodles (50% sauce)",kcal:'380',sod:'480',carb:'52',prot:'18',fat:'12'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-14':{weightAM:'137.6',weightPrior:'137.6',notes:'Torsemide 60mg 7:42pm + 40mEq K. 4 voids overnight.',
-    diuretics:[{time:'19:42',drug:'Torsemide',dose:'60'}],
-    fluids:[],outputs:[{time:'20:34',vol:'150'},{time:'21:39',vol:'150'},{time:'22:43',vol:'700'},{time:'23:36',vol:'500'}],
-    bms:[],meals:[],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'KCl 40mEq'}},
-
-  '2025-03-11':{weightAM:'137.8',weightPrior:'138',notes:'Torsemide 70mg 8:05pm + 40mEq K. 4 strong voids post-diuretic.',
-    diuretics:[{time:'20:05',drug:'Torsemide',dose:'70'}],
-    fluids:[],outputs:[{time:'21:05',vol:'500'},{time:'21:41',vol:'500'},{time:'22:12',vol:'500'},{time:'22:42',vol:'500'}],
-    bms:[],meals:[],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'KCl 40mEq'}},
-
-  '2025-03-10':{weightAM:'138.2',weightPrior:'138.2',notes:'Torsemide 80mg 8pm. 3 medium voids post-diuretic.',
-    diuretics:[{time:'20:00',drug:'Torsemide',dose:'80'}],
-    fluids:[],outputs:[{time:'21:07',vol:'300'},{time:'21:59',vol:'300'},{time:'22:37',vol:'150'}],
-    bms:[],meals:[],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2025-03-07':{weightAM:'138.6',weightPrior:'138.8',notes:'Torsemide 80mg 8:23pm + 100mEq K. 1 large void.',
-    diuretics:[{time:'20:23',drug:'Torsemide',dose:'80'}],
-    fluids:[],outputs:[{time:'21:40',vol:'700'}],
-    bms:[],meals:[],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'KCl 100mEq'}},
-
-  '2025-03-05':{weightAM:'139.4',weightPrior:'139.6',notes:'Torsemide 60mg 8:10pm + 40mEq K.',
-    diuretics:[{time:'20:10',drug:'Torsemide',dose:'60'}],
-    fluids:[],outputs:[],bms:[],meals:[],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'KCl 40mEq'}},
-
-  '2025-03-01':{weightAM:'140.4',weightPrior:'140.0',notes:'Torsemide 20mg AM + 60mg PM. KCl 100mEq. Wendy\'s unsalted fries for lunch.',
-    diuretics:[{time:'08:00',drug:'Torsemide',dose:'20'},{time:'20:00',drug:'Torsemide',dose:'60'}],
-    fluids:[],outputs:[],bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Stonyfield Organic Lowfat Vanilla Yogurt + Nature Valley Vanilla Almond Reduced Sugar Granola',kcal:'280',sod:'120',carb:'40',prot:'10',fat:'6'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:"Primos 2.5oz Oven Roasted Turkey + Wendy's unsalted junior fries + Hunt's ketchup",kcal:'380',sod:'720',carb:'52',prot:'22',fat:'10'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:'Local diner chicken stir fry sauce on side no added salt + small chicken soup',kcal:'380',sod:'400',carb:'38',prot:'32',fat:'10'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'KCl 100mEq'}},
-
-  '2026-02-05':{weightAM:'142.2',weightPrior:'142.8',notes:'Kura Sushi dinner — miso soup 75% (690mg Na full), caterpillar rolls, spicy salmon roll. AM Torsemide 20mg + PM 80mg.',
-    diuretics:[{time:'07:15',drug:'Torsemide',dose:'20'},{time:'21:15',drug:'Torsemide',dose:'80'}],
-    fluids:[{oz:'12',name:'OJ',nutrition:{kcal:165,sodium_mg:0,carbs_g:39,protein_g:3,fat_g:0}},{oz:'6',name:'Homemade apple juice',nutrition:{kcal:80,sodium_mg:0,carbs_g:20,protein_g:0,fat_g:0}},{oz:'6',name:'Water'},{oz:'6',name:'Water'},{oz:'10',name:'Water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'}],
-    outputs:[],bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'2 pieces bacon from diner (rendered) + 1/4 buttered Kaiser roll',kcal:'220',sod:'420',carb:'12',prot:'8',fat:'14'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'1.5 cup low-sodium Kettle & Fire veggie broth + 1/2 cup jasmine rice',kcal:'185',sod:'270',carb:'40',prot:'4',fat:'1'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:'Dole mandarin orange cup 7.5oz + 6 Best Maid dill pickle chips',kcal:'80',sod:'120',carb:'20',prot:'1',fat:'0'}]},
-      {id:4,name:'Dinner — Kura Sushi',foods:[{fid:4,name:'Miso soup 75% + 1.5 caterpillar rolls + salmon 50% + kappa maki 50% + spicy salmon roll 50% + 25% Coca-Cola',kcal:'420',sod:'880',carb:'58',prot:'18',fat:'12'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2026-02-04':{weightAM:'142.2',weightPrior:'142.4',notes:'Heavy ankles AM + PM. Low energy. AM Torsemide 20mg + PM 60mg. 3 small BMs + 1 medium.',
-    symptoms:['Fatigue','Dyspnea on exertion'],
-    diuretics:[{time:'07:45',drug:'Torsemide',dose:'20'},{time:'20:03',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'4',name:'Water (with levo)'},{oz:'6',name:'Homemade apple juice',nutrition:{kcal:80,sodium_mg:0,carbs_g:20,protein_g:0,fat_g:0}},{oz:'8',name:'Lemon water'},{oz:'8',name:'Water'},{oz:'6',name:'Juicy Juice Fruit Punch',nutrition:{kcal:70,sodium_mg:10,carbs_g:17,protein_g:0,fat_g:0}},{oz:'8',name:'Water'},{oz:'6',name:'Water'},{oz:'6',name:'Fruit Punch',nutrition:{kcal:70,sodium_mg:10,carbs_g:17,protein_g:0,fat_g:0}}],
-    outputs:[{time:'02:23',vol:'50'},{time:'05:50',vol:'50'},{time:'06:00',vol:'300'},{time:'07:55',vol:'300'},{time:'10:40',vol:'50'},{time:'11:00',vol:'50'},{time:'11:30',vol:'50'},{time:'12:00',vol:'50'},{time:'12:30',vol:'50'},{time:'13:00',vol:'300'},{time:'22:05',vol:'700'}],
-    bms:[{time:'12:00'},{time:'13:00'},{time:'14:00'},{time:'15:00'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Wawa Strawberry Mango Smoothie 25%',kcal:'65',sod:'8',carb:'14',prot:'1',fat:'1'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Minute Rice 1 serving + Kettle & Fire Low Sodium Veggie Broth 1 cup',kcal:'235',sod:'375',carb:'52',prot:'4',fat:'1'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:'Goldfish Parmesan 1 serving',kcal:'140',sod:'200',carb:'20',prot:'3',fat:'5'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:"Annie's microwaveable Mac & Cheese white cheddar + Elios Pizza ~50% + Dole Mandarin Orange cup 7oz",kcal:'480',sod:'820',carb:'72',prot:'14',fat:'16'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2026-02-03':{weightAM:'142.4',weightPrior:'143.2',notes:'-0.8 lb. AM Torsemide 20mg + PM 60mg. Heavy ankles. Na ~1,405mg. 2 BMs.',
-    diuretics:[{time:'10:12',drug:'Torsemide',dose:'20'},{time:'19:45',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'4',name:'Water (with levo)'},{oz:'6',name:'Water'},{oz:'6',name:'Fruit Punch',nutrition:{kcal:70,sodium_mg:10,carbs_g:17,protein_g:0,fat_g:0}},{oz:'6',name:'Lemon water'},{oz:'6',name:'Lemon water'},{oz:'2',name:'Lemon water'},{oz:'10',name:'Lemon water'}],
-    outputs:[{time:'02:23',vol:'700'},{time:'05:50',vol:'50'},{time:'10:05',vol:'300'},{time:'12:05',vol:'300'},{time:'12:50',vol:'50'},{time:'15:15',vol:'700'},{time:'16:45',vol:'50'},{time:'18:30',vol:'50'},{time:'20:45',vol:'300'},{time:'21:55',vol:'700'},{time:'22:59',vol:'300'}],
-    bms:[{time:'12:00'},{time:'13:00'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Wawa Strawberry Mango Smoothie 4oz',kcal:'30',sod:'8',carb:'7',prot:'0',fat:'0'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Minute Rice 1 serving + Kettle & Fire Low Sodium Veggie Broth 2 cups',kcal:'275',sod:'510',carb:'62',prot:'6',fat:'1'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:'Goldfish Parmesan 1 serving',kcal:'140',sod:'200',carb:'20',prot:'3',fat:'5'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:"Campbell's Creamy Tomato Soup microwaveable + Polly-O cheese stick",kcal:'655',sod:'705',carb:'72',prot:'16',fat:'30'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2026-02-02':{weightAM:'143.2',weightPrior:'142.8',notes:'+0.4 lb. AM Torsemide 20mg + PM 60mg. Heavy ankles. Na ~1,840mg — above target.',
-    diuretics:[{time:'07:48',drug:'Torsemide',dose:'20'},{time:'19:20',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'4',name:'Water (levo)'},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'12',name:'Sprite',nutrition:{kcal:140,sodium_mg:45,carbs_g:38,protein_g:0,fat_g:0}},{oz:'8',name:'Water'},{oz:'4',name:'Water'},{oz:'8',name:'Water'},{oz:'6',name:'Fruit Punch',nutrition:{kcal:70,sodium_mg:10,carbs_g:17,protein_g:0,fat_g:0}}],
-    outputs:[{time:'02:23',vol:'50'},{time:'05:50',vol:'50'},{time:'09:30',vol:'300'},{time:'10:45',vol:'50'},{time:'13:00',vol:'300'},{time:'13:50',vol:'50'},{time:'16:12',vol:'300'},{time:'19:17',vol:'50'},{time:'20:45',vol:'700'},{time:'21:35',vol:'300'},{time:'22:16',vol:'50'}],
-    bms:[{time:'12:00'}],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Wawa Strawberry Mango Smoothie',kcal:'260',sod:'95',carb:'52',prot:'4',fat:'4'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'25% Sarku Japan fried rice + buckwheat soba noodles',kcal:'350',sod:'500',carb:'62',prot:'10',fat:'8'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:"Campbell's Creamy Tomato Soup 630mg + Texas Toast Breadstick 360mg",kcal:'480',sod:'990',carb:'72',prot:'12',fat:'16'}]},
-      {id:4,name:'Snack',foods:[{fid:4,name:'Simply Ruffles Sea Salt + Texas Pete hot sauce',kcal:'160',sod:'255',carb:'18',prot:'2',fat:'10'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2026-01-31':{weightAM:'144.6',weightPrior:'144.4',notes:'AM Torsemide 20mg 8:08am + PM 60mg 8:10pm. Heavy legs AM → improving PM. Puffy face. Low sodium day.',
-    diuretics:[{time:'08:08',drug:'Torsemide',dose:'20'},{time:'20:10',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'2',name:'Water (meds)'},{oz:'4',name:'Juicy Juice Fruit Punch',nutrition:{kcal:50,sodium_mg:10,carbs_g:12,protein_g:0,fat_g:0}},{oz:'8',name:'Lemon water'},{oz:'8',name:'Lemon water'},{oz:'8',name:'Lemon water'},{oz:'8',name:'Lemon water'},{oz:'8',name:'Lemon water'},{oz:'8',name:'Water'},{oz:'8',name:'Water'}],
-    outputs:[{time:'07:00',vol:'700'},{time:'10:12',vol:'700'},{time:'13:28',vol:'300'},{time:'16:19',vol:'300'},{time:'22:02',vol:'700'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Wawa Strawberry Mango Smoothie 16oz',kcal:'260',sod:'35',carb:'52',prot:'4',fat:'4'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:"Bell & Evans GF Chicken Tenders 2pc + 1T Texas Pete hot sauce + 1 Hershey's kiss",kcal:'290',sod:'379',carb:'14',prot:'22',fat:'12'}]},
-      {id:3,name:'Snack',foods:[{fid:3,name:"1 cheese stick + 1\" Elios Three Cheese Pizza slice",kcal:'170',sod:'160',carb:'8',prot:'10',fat:'10'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:'1 cup Barilla Mini Wheels pasta + 1/2 cup Hoboken Farms Low Sodium Marinara',kcal:'330',sod:'245',carb:'62',prot:'12',fat:'4'}]},
-      {id:5,name:'Dessert',foods:[{fid:5,name:'Outshine Grape Fruit Bar',kcal:'60',sod:'0',carb:'15',prot:'0',fat:'0'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2026-01-29':{weightAM:'144.8',weightPrior:'144.4',notes:'AM Torsemide 20mg 8:30am + PM 60mg 8:05pm. 9 voids. Light intake day.',
-    diuretics:[{time:'08:30',drug:'Torsemide',dose:'20'},{time:'20:05',drug:'Torsemide',dose:'60'}],
-    fluids:[{oz:'12',name:'Water'},{oz:'10',name:'Water'},{oz:'21',name:'Water'},{oz:'8',name:'Juicy Juice Fruit Punch',nutrition:{kcal:80,sodium_mg:10,carbs_g:20,protein_g:0,fat_g:0}},{oz:'4',name:'Water'},{oz:'4',name:'Water'},{oz:'12',name:'Water'},{oz:'4',name:'Water'}],
-    outputs:[{time:'08:48',vol:'150'},{time:'11:02',vol:'500'},{time:'13:03',vol:'50'},{time:'14:20',vol:'150'},{time:'16:27',vol:'300'},{time:'20:07',vol:'300'},{time:'21:20',vol:'300'},{time:'22:52',vol:'300'},{time:'02:17',vol:'500'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'Wawa Strawberry Yogurt Parfait 5.4oz',kcal:'180',sod:'80',carb:'28',prot:'8',fat:'4'}]},
-      {id:2,name:'Snack',foods:[{fid:2,name:'4 Bachman Butter Pretzels + WF Fruit Cup (5 red grapes + 4 melon pieces)',kcal:'80',sod:'120',carb:'18',prot:'2',fat:'1'}]},
-      {id:3,name:'Lunch',foods:[{fid:3,name:"1/2 Moe's Rice Bowl (seasoned rice + grilled white meat chicken)",kcal:'350',sod:'420',carb:'48',prot:'24',fat:'6'}]},
-      {id:4,name:'Dinner',foods:[{fid:4,name:'1 cup wagon wheels pasta + 1/2 cup Hoboken Farms Low Na Marinara + 1 tsp Smart Balance low-sodium butter',kcal:'310',sod:'140',carb:'58',prot:'10',fat:'5'}]},
-      {id:5,name:'Dessert',foods:[{fid:5,name:'4 Vanilla Wafers',kcal:'70',sod:'50',carb:'12',prot:'1',fat:'2'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-
-  '2026-01-30':{weightAM:'144.4',weightPrior:'144.8',notes:'Log started at noon 1/28. AM Torsemide 20mg 1pm + PM 80mg 8pm. Cape Cod Cafe pizza dinner — Subway Turkey sub lunch.',
-    diuretics:[{time:'13:00',drug:'Torsemide',dose:'20'},{time:'20:00',drug:'Torsemide',dose:'80'}],
-    fluids:[{oz:'10.5',name:'Water'},{oz:'16',name:'Starry Soda',nutrition:{kcal:150,sodium_mg:35,carbs_g:42,protein_g:0,fat_g:0}},{oz:'7',name:'Water'},{oz:'6',name:'Broth',nutrition:{kcal:15,sodium_mg:300,carbs_g:2,protein_g:1,fat_g:0}},{oz:'8',name:'Water'},{oz:'8',name:'Water'},{oz:'10',name:'Water'},{oz:'6',name:'Water'},{oz:'7.5',name:'Ginger Ale',nutrition:{kcal:80,sodium_mg:25,carbs_g:21,protein_g:0,fat_g:0}},{oz:'12',name:'Water'},{oz:'12',name:'Water (overnight)'}],
-    outputs:[{time:'08:00',vol:'300'},{time:'10:00',vol:'150'},{time:'11:00',vol:'150'},{time:'13:00',vol:'300'},{time:'14:00',vol:'150'},{time:'15:00',vol:'300'},{time:'16:30',vol:'500'},{time:'18:30',vol:'500'},{time:'22:35',vol:'300'},{time:'01:00',vol:'500'},{time:'04:00',vol:'150'}],
-    bms:[],
-    meals:[
-      {id:1,name:'Breakfast',foods:[{fid:1,name:'1.5 thin slices Panera sourdough + 1 Panera chocolate chip muffie',kcal:'310',sod:'380',carb:'52',prot:'6',fat:'8'}]},
-      {id:2,name:'Lunch',foods:[{fid:2,name:'Baked Lays 150cal pack + Subway 6" Turkey on Italian herb & cheese (pickles, banana peppers, olives, MVP vinaigrette, sweet onion teriyaki)',kcal:'580',sod:'1100',carb:'78',prot:'24',fat:'14'}]},
-      {id:3,name:'Dinner',foods:[{fid:3,name:'Cape Cod Cafe cheese pizza 1/2 + 1 cup mandarin orange in water',kcal:'650',sod:'980',carb:'88',prot:'22',fat:'22'}]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}},
-};
-
-function runRecoveredImport(){
-  const btn=document.getElementById('importRecoveredBtn');
-  if(btn){btn.textContent='Importing...';btn.disabled=true;}
-  try{
-    let all=getAllDays();let imported=0,skipped=0;
-    Object.entries(RECOVERED_DAYS).forEach(([date,day])=>{
-      // Only skip if day already has detailed meal data
-      if(all[date]&&all[date].meals&&all[date].meals.length>0&&all[date].diuretics&&all[date].diuretics.length>0){skipped++;return;}
-      const existing=all[date]||{};
-      all[date]={
-        weightAM:existing.weightAM||day.weightAM||'',
-        weightPrior:existing.weightPrior||day.weightPrior||'',
-        edema:existing.edema||'',
-        funcStatus:existing.funcStatus||'',
-        symptoms:existing.symptoms||day.symptoms||[],
-        notes:existing.notes||day.notes||'',
-        diuretics:day.diuretics||existing.diuretics||[],
-        fluids:day.fluids||existing.fluids||[],
-        outputs:day.outputs||existing.outputs||[],
-        bms:day.bms||existing.bms||[],
-        meals:(day.meals||[]).map(m=>({id:m.id,name:m.name,foods:(m.foods||[]).map(f=>({fid:f.fid||f.id,name:f.name,kcal:String(f.kcal||'0'),sod:String(f.sod||'0'),carb:String(f.carb||'0'),prot:String(f.prot||'0'),fat:String(f.fat||'0')}))})),
-        exercise:existing.exercise||[],
-        labs:existing.labs||day.labs||{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''},
-        noDiureticsToday:existing.noDiureticsToday||false
-      };
-      imported++;
-    });
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(all));
-    drawWeightChart();updateProgressTab();
-    if(btn){btn.textContent=`✓ ${imported} days restored!`;btn.className='import-btn done';}
-    loadDay(currentDate);
-    showToast(`✓ ${imported} days of daily logs restored`);
-    setTimeout(()=>{if(btn){btn.textContent='Daily logs loaded ✓';btn.disabled=true;}},3000);
-  }catch(e){
-    if(btn){btn.textContent='Error — try again';btn.disabled=false;}
-    console.error(e);
-  }
-}
-
-function runTripImport(){
-  const btn=document.getElementById('importTripBtn');
-  btn.textContent='Importing...';btn.disabled=true;
-  try{
-    let all=getAllDays();let imported=0,skipped=0;
-    Object.entries(TRIP_DAYS).forEach(([date,day])=>{
-      if(all[date]&&all[date].meals&&all[date].meals.length>0){skipped++;return;}
-      const existing=all[date]||{};
-      const meals=(day.meals||[]).map(m=>({id:m.id,name:m.name,foods:(m.foods||[]).map(f=>({fid:f.fid,name:f.name,kcal:f.kcal||'0',sod:f.sod||'0',carb:f.carb||'0',prot:f.prot||'0',fat:f.fat||'0'}))}));
-      all[date]={weightAM:existing.weightAM||day.weightAM||'',weightPrior:existing.weightPrior||day.weightPrior||'',edema:existing.edema||'',funcStatus:existing.funcStatus||'',symptoms:existing.symptoms||[],notes:existing.notes||day.notes||'',diuretics:existing.diuretics||[],fluids:(day.fluids||[]).map(f=>({id:f.id,oz:f.oz,name:f.name,nutrition:f.nutrition||null})),outputs:existing.outputs||[],bms:existing.bms||[],meals,exercise:existing.exercise||[],labs:existing.labs||{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''},noDiureticsToday:existing.noDiureticsToday||false};
-      imported++;
-    });
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(all));
-    drawWeightChart();updateProgressTab();
-    btn.textContent=`✓ ${imported} trip days loaded!`;btn.className='import-btn done';
-    loadDay(currentDate);
-    setTimeout(()=>{btn.textContent='Trip loaded ✓';btn.disabled=true;},3000);
-  }catch(e){btn.textContent='Error — try again';btn.disabled=false;console.error(e);}
-}
-
-
-
 // ════════════════════════════════════════════════════════════════════════
 // LOCKED DAY UI — trip days are read-only but fully visible
 // ════════════════════════════════════════════════════════════════════════
@@ -2313,240 +2158,11 @@ function unlockDay(dateKey){
   const all=getAllDays();
   if(all[dateKey]){
     all[dateKey].locked=false;
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(all));
+    if(!writeAllDays(all))return;
   }
   loadDay(dateKey);
   showToast('Day unlocked — you can now edit this entry');
 }
-
-// ════════════════════════════════════════════════════════════════════════
-// 2026 SOUTHEAST TRIP DATA — Apr 2–7 2026
-// Baked in permanently. Safe merge only — never overwrites existing data.
-// Version flag: TRIP_2026_SE_V1
-// ════════════════════════════════════════════════════════════════════════
-const TRIP_2026_SE={
-  '2026-04-02':{
-    weightAM:'134.8',weightPrior:'',
-    locked:true,trip:true,tripName:'Savannah / Southeast',
-    notes:'Travel day — EWR departure. Baseline 134.8 lb pre-trip (not dry weight — steroid belly residual). High sodium travel day ~4,200mg.',
-    diuretics:[],fluids:[
-      {oz:'12',name:'Pickle House Tomato Juice (United Airlines)',nutrition:{kcal:50,sodium_mg:600,carbs_g:10,protein_g:2,fat_g:0}}
-    ],outputs:[],bms:[],
-    meals:[
-      {id:1,name:'Lunch — EWR',foods:[
-        {fid:1,name:"2 slices pizza EWR Nonna's",kcal:'600',sod:'1200',carb:'80',prot:'24',fat:'20'},
-        {fid:2,name:'Wedge salad lemon vinaigrette',kcal:'200',sod:'300',carb:'12',prot:'6',fat:'14'}
-      ]},
-      {id:2,name:'Dinner — Flying Monk SAV',foods:[
-        {fid:3,name:'Pad Thai (Flying Monk SAV)',kcal:'900',sod:'1500',carb:'110',prot:'28',fat:'30'},
-        {fid:4,name:'Fried vegetable dumplings',kcal:'300',sod:'600',carb:'36',prot:'8',fat:'12'}
-      ]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'Travel day EWR→SAV.'}
-  },
-  '2026-04-03':{
-    weightAM:'',weightPrior:'134.8',
-    locked:true,trip:true,tripName:'Savannah / Southeast',
-    notes:'Savannah + Jekyll Island. ~3,120mg Na / ~2,400 kcal.',
-    diuretics:[],fluids:[
-      {oz:'16',name:'Savannah Sweet Tea bottle',nutrition:{kcal:150,sodium_mg:50,carbs_g:38,protein_g:0,fat_g:0}},
-      {oz:'8',name:'Cranberry club soda w/ lime',nutrition:{kcal:100,sodium_mg:20,carbs_g:24,protein_g:0,fat_g:0}}
-    ],outputs:[],bms:[],
-    meals:[
-      {id:1,name:'Breakfast — Hyatt Regency SAV',foods:[
-        {fid:1,name:'3 slices toast w/ butter',kcal:'450',sod:'500',carb:'54',prot:'9',fat:'18'},
-        {fid:2,name:'Fresh fruit',kcal:'100',sod:'0',carb:'25',prot:'1',fat:'0'}
-      ]},
-      {id:2,name:'Lunch — Corridor Z Kitchen Jekyll Island',foods:[
-        {fid:3,name:'Garden salad no egg honey vinaigrette',kcal:'250',sod:'300',carb:'20',prot:'4',fat:'14'},
-        {fid:4,name:'Fries w/ BBQ sauce',kcal:'300',sod:'400',carb:'42',prot:'4',fat:'12'}
-      ]},
-      {id:3,name:'Snack',foods:[
-        {fid:5,name:"6 glazed pecans Buc-ee's",kcal:'250',sod:'50',carb:'18',prot:'3',fat:'18'}
-      ]},
-      {id:4,name:'Dinner — Pirates House SAV',foods:[
-        {fid:6,name:'Chicken gumbo',kcal:'300',sod:'1000',carb:'28',prot:'22',fat:'10'},
-        {fid:7,name:'2 biscuits honey butter + orange marmalade',kcal:'500',sod:'800',carb:'62',prot:'8',fat:'22'}
-      ]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}
-  },
-  '2026-04-04':{
-    weightAM:'',weightPrior:'',
-    locked:true,trip:true,tripName:'Savannah / Southeast',
-    notes:"Savannah. Highest sodium day (~4,560mg). ~2,480 kcal. Annie O's dinner was high Na.",
-    diuretics:[],fluids:[
-      {oz:'8',name:"Pink lemonade 1/2 glass Vinnie's",nutrition:{kcal:80,sodium_mg:10,carbs_g:21,protein_g:0,fat_g:0}},
-      {oz:'16',name:"Sweet tea Annie O's",nutrition:{kcal:150,sodium_mg:50,carbs_g:38,protein_g:0,fat_g:0}}
-    ],outputs:[],bms:[],
-    meals:[
-      {id:1,name:'Breakfast — Hyatt room service',foods:[
-        {fid:1,name:'2 slices bacon',kcal:'100',sod:'300',carb:'0',prot:'7',fat:'8'},
-        {fid:2,name:'Toast w/ butter',kcal:'300',sod:'400',carb:'36',prot:'6',fat:'14'}
-      ]},
-      {id:2,name:"Lunch — Vinnie's Van Go Go SAV",foods:[
-        {fid:3,name:'Pizza slice green + black olives',kcal:'350',sod:'800',carb:'42',prot:'14',fat:'14'},
-        {fid:4,name:'6 mini Byrd cookies',kcal:'150',sod:'100',carb:'22',prot:'2',fat:'6'}
-      ]},
-      {id:3,name:"Dinner — Annie O's Kitchen",foods:[
-        {fid:5,name:'Jumbo chicken strips',kcal:'600',sod:'1200',carb:'32',prot:'42',fat:'24'},
-        {fid:6,name:'BBQ sauce',kcal:'150',sod:'300',carb:'34',prot:'1',fat:'1'},
-        {fid:7,name:'Mac and cheese side',kcal:'400',sod:'800',carb:'48',prot:'14',fat:'18'},
-        {fid:8,name:'Baked beans side',kcal:'200',sod:'600',carb:'38',prot:'8',fat:'2'}
-      ]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}
-  },
-  '2026-04-05':{
-    weightAM:'',weightPrior:'',
-    locked:true,trip:true,tripName:'Savannah / Southeast',
-    notes:'Hilton Head. Highest calorie day (~3,660 kcal / ~5,010mg Na). Large dinner Ombra Italian.',
-    diuretics:[],fluids:[
-      {oz:'4',name:"Apple juice 1/2 glass Gringo's Diner",nutrition:{kcal:60,sodium_mg:10,carbs_g:15,protein_g:0,fat_g:0}},
-      {oz:'8',name:'Cranberry club soda w/ lime Sandbar',nutrition:{kcal:100,sodium_mg:20,carbs_g:24,protein_g:0,fat_g:0}},
-      {oz:'8',name:'Ginger Ale Ombra Italian',nutrition:{kcal:80,sodium_mg:25,carbs_g:21,protein_g:0,fat_g:0}}
-    ],outputs:[],bms:[],
-    meals:[
-      {id:1,name:"Breakfast — Gringo's Diner HH",foods:[
-        {fid:1,name:"3 silver dollar choc chip pancakes w/ Smucker's syrup",kcal:'400',sod:'500',carb:'60',prot:'8',fat:'12'}
-      ]},
-      {id:2,name:'Lunch app — Sandbar Colony Plaza',foods:[
-        {fid:2,name:'1/2 soft pretzel w/ beer cheese',kcal:'400',sod:'900',carb:'52',prot:'12',fat:'16'}
-      ]},
-      {id:3,name:'Lunch main — Sandbar',foods:[
-        {fid:3,name:'Caribbean chicken w/ jasmine rice, fries, mango salsa',kcal:'1000',sod:'1500',carb:'110',prot:'52',fat:'28'}
-      ]},
-      {id:4,name:'Dinner — Ombra Italian HH',foods:[
-        {fid:4,name:'Panzanella alla Toscana',kcal:'300',sod:'400',carb:'28',prot:'8',fat:'16'},
-        {fid:5,name:'2 slices focaccia w/ EVOO dip',kcal:'300',sod:'300',carb:'36',prot:'6',fat:'14'},
-        {fid:6,name:'Fusilli alla Puttanesca',kcal:'800',sod:'1200',carb:'96',prot:'22',fat:'24'}
-      ]},
-      {id:5,name:'Dessert',foods:[
-        {fid:7,name:'Turoni birthday cake chocolate slice',kcal:'400',sod:'200',carb:'56',prot:'6',fat:'18'}
-      ]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}
-  },
-  '2026-04-06':{
-    weightAM:'',weightPrior:'',
-    locked:true,trip:true,tripName:'Savannah / Southeast',
-    notes:'HH→Charleston. ~4,060mg Na / ~2,120 kcal. O-Ku Sushi high Na from miso + soy.',
-    diuretics:[],fluids:[
-      {oz:'8',name:'Gold Peak sweet tea Tide Me Over HH',nutrition:{kcal:150,sodium_mg:50,carbs_g:38,protein_g:0,fat_g:0}},
-      {oz:'8',name:'Fresh lemonade Charleston N Market',nutrition:{kcal:120,sodium_mg:10,carbs_g:30,protein_g:0,fat_g:0}},
-      {oz:'8',name:'Cranberry club soda O-Ku Sushi',nutrition:{kcal:80,sodium_mg:20,carbs_g:20,protein_g:0,fat_g:0}}
-    ],outputs:[],bms:[],
-    meals:[
-      {id:1,name:'Breakfast — Tide Me Over HH',foods:[
-        {fid:1,name:"Mickey waffle hollowed out w/ Smucker's syrup",kcal:'400',sod:'500',carb:'58',prot:'8',fat:'12'},
-        {fid:2,name:'2 slices bacon',kcal:'100',sod:'300',carb:'0',prot:'7',fat:'8'}
-      ]},
-      {id:2,name:'Lunch — Magnolia Plantation Peacock Cafe',foods:[
-        {fid:3,name:'Turkey BLT (1/4 eaten)',kcal:'200',sod:'400',carb:'18',prot:'12',fat:'8'},
-        {fid:4,name:'Carolina BBQ chips 3/4 bag',kcal:'300',sod:'400',carb:'38',prot:'4',fat:'14'},
-        {fid:5,name:'Pepper Palace samples 1T',kcal:'15',sod:'80',carb:'3',prot:'0',fat:'0'}
-      ]},
-      {id:3,name:'Dinner — O-Ku Sushi Charleston',foods:[
-        {fid:6,name:'Sunomono salad',kcal:'100',sod:'300',carb:'16',prot:'4',fat:'2'},
-        {fid:7,name:'Miso soup',kcal:'50',sod:'800',carb:'6',prot:'4',fat:'2'},
-        {fid:8,name:'1/2 spicy salmon + 1/2 eel fortune + 1/2 sweet potato roll',kcal:'500',sod:'1200',carb:'72',prot:'20',fat:'14'}
-      ]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''}
-  },
-  '2026-04-07':{
-    weightAM:'',weightPrior:'',
-    locked:true,trip:true,tripName:'Savannah / Southeast',
-    notes:"Last trip day / travel home. Kiss Cafe breakfast. Rodney Scott's BBQ lunch. Light dinner travel. Begin low Na reset tomorrow.",
-    diuretics:[],fluids:[
-      {oz:'12',name:"Coca-Cola small fountain Rodney Scott's",nutrition:{kcal:140,sodium_mg:45,carbs_g:38,protein_g:0,fat_g:0}}
-    ],outputs:[],bms:[],
-    meals:[
-      {id:1,name:'Breakfast — Kiss Cafe Charleston',foods:[
-        {fid:1,name:'The Long Islander bagel sandwich (Kiss Cafe)',kcal:'550',sod:'900',carb:'62',prot:'28',fat:'18'},
-        {fid:2,name:'Biscuits (Kiss Cafe)',kcal:'350',sod:'500',carb:'44',prot:'8',fat:'16'},
-        {fid:3,name:'Potatoes (Kiss Cafe)',kcal:'200',sod:'300',carb:'38',prot:'4',fat:'6'}
-      ]},
-      {id:2,name:"Lunch — Rodney Scott's BBQ",foods:[
-        {fid:4,name:"2.5 chicken tenders + few bites mac & cheese + 1/4 cornbread + 1-2T BBQ sauce",kcal:'650',sod:'1100',carb:'52',prot:'38',fat:'22'}
-      ]},
-      {id:3,name:'Snack',foods:[
-        {fid:5,name:'1/2 scoop River Street sweet peach gelato',kcal:'120',sod:'30',carb:'20',prot:'2',fat:'4'}
-      ]},
-      {id:4,name:'Dinner — travel',foods:[
-        {fid:6,name:'Few BK fries + 2 chicken nuggets',kcal:'250',sod:'450',carb:'34',prot:'8',fat:'10'}
-      ]}
-    ],exercise:[],labs:{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:'Last trip day.'}
-  }
-};
-
-const TRIP_2026_VERSION_KEY='cardiacLog_trip2026_se_v1';
-
-function runTrip2026Import(){
-  // One-time safe migration — version flag prevents duplicate inserts
-  if(localStorage.getItem(TRIP_2026_VERSION_KEY)==='done'){
-    showToast('2026 trip data already loaded');return;
-  }
-  const btn=document.getElementById('importTrip2026Btn');
-  if(btn){btn.textContent='Loading...';btn.disabled=true;}
-  try{
-    let all=getAllDays();
-    let imported=0,merged=0;
-    Object.entries(TRIP_2026_SE).forEach(([date,day])=>{
-      const existing=all[date];
-      if(!existing){
-        // Date doesn't exist — create it
-        all[date]={
-          weightAM:day.weightAM||'',
-          weightPrior:day.weightPrior||'',
-          edema:'',funcStatus:'',
-          symptoms:[],
-          notes:day.notes||'',
-          diuretics:day.diuretics||[],
-          fluids:day.fluids||[],
-          outputs:[],bms:[],
-          meals:day.meals.map(m=>({id:m.id,name:m.name,foods:m.foods.map(f=>({fid:f.fid,name:f.name,kcal:String(f.kcal),sod:String(f.sod),carb:String(f.carb),prot:String(f.prot),fat:String(f.fat)}))})),
-          exercise:[],
-          labs:day.labs||{k:'',na:'',cr:'',bnp:'',tsh:'',ft4:'',events:''},
-          noDiureticsToday:false,
-          locked:true,
-          trip:true,
-          tripName:day.tripName
-        };
-        imported++;
-      } else {
-        // Date exists — ONLY add missing fields, never overwrite
-        let changed=false;
-        if(!existing.locked){existing.locked=true;changed=true;}
-        if(!existing.trip){existing.trip=true;changed=true;}
-        if(!existing.tripName){existing.tripName=day.tripName;changed=true;}
-        if((!existing.meals||existing.meals.length===0)&&day.meals.length>0){
-          existing.meals=day.meals.map(m=>({id:m.id,name:m.name,foods:m.foods.map(f=>({fid:f.fid,name:f.name,kcal:String(f.kcal),sod:String(f.sod),carb:String(f.carb),prot:String(f.prot),fat:String(f.fat)}))}));
-          changed=true;
-        }
-        if((!existing.fluids||existing.fluids.length===0)&&day.fluids.length>0){existing.fluids=day.fluids;changed=true;}
-        if(!existing.notes&&day.notes){existing.notes=day.notes;changed=true;}
-        if(!existing.weightAM&&day.weightAM){existing.weightAM=day.weightAM;changed=true;}
-        if(!existing.weightPrior&&day.weightPrior){existing.weightPrior=day.weightPrior;changed=true;}
-        if(changed){all[date]=existing;merged++;}
-      }
-    });
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(all));
-    localStorage.setItem(TRIP_2026_VERSION_KEY,'done');
-    drawWeightChart();updateProgressTab();
-    const total=imported+merged;
-    if(btn){btn.textContent=`✓ ${total} days loaded!`;btn.className='import-btn done';}
-    loadDay(currentDate);
-    showToast(`✓ Trip loaded — ${imported} created, ${merged} merged`);
-    setTimeout(()=>{if(btn){btn.textContent='2026 Trip loaded ✓';btn.disabled=true;}},3000);
-  }catch(e){
-    if(btn){btn.textContent='Error — try again';btn.disabled=false;}
-    console.error('Trip 2026 import error:',e);
-  }
-}
-
-// Auto-run on load — silently inserts trip data if not already present
-// Uses version flag so it only runs once and never overwrites anything
-(function autoLoadTrip2026(){
-  if(localStorage.getItem(TRIP_2026_VERSION_KEY)==='done')return;
-  // Run after a short delay to avoid blocking initial render
-  setTimeout(runTrip2026Import, 800);
-})();
 
 
 // when not already installed as a home screen PWA
@@ -2573,89 +2189,222 @@ function runTrip2026Import(){
   }
 })();
 
+applyProfile();
 loadDay(currentDate);
 window.addEventListener('resize',drawWeightChart);
+startSafetyFeatures();
 
-(function checkImportsLoaded(){
-  const all=getAllDays();
-  const hasHistory=Object.keys(all).some(d=>d<'2025-01-01');
-  const hBtn=document.getElementById('importHistoryBtn');
-  if(hasHistory&&hBtn){hBtn.textContent='History loaded ✓';hBtn.disabled=true;hBtn.className='import-btn done';}
-  const hasTrip=all['2025-04-03']&&all['2025-04-03'].meals&&all['2025-04-03'].meals.length>0;
-  const tBtn=document.getElementById('importTripBtn');
-  if(hasTrip&&tBtn){tBtn.textContent='Trip loaded ✓';tBtn.disabled=true;tBtn.className='import-btn done';}
-})();
 
 // ════════════════════════════════════════════════════════════════════════
-// BACKUP & RESTORE — export/import all localStorage data
+// BACKUP & RESTORE
+// Export: days + favorites + profile (format v2; v1 files still restore).
+// Merge:  adds days you don't have and fills empty fields; never overwrites.
+// Replace: swaps everything for the file, after saving an undo copy.
 // ════════════════════════════════════════════════════════════════════════
-
-function exportBackup(){
-  const backup={
-    version:1,
-    exported:new Date().toISOString(),
-    cardiacLog_days:JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}'),
-    cardiacLog_favorites:JSON.parse(localStorage.getItem(FAV_KEY)||'[]'),
-  };
-  const json=JSON.stringify(backup,null,2);
-  const blob=new Blob([json],{type:'application/json'});
-  const url=URL.createObjectURL(blob);
-  const a=document.createElement('a');
-  const now=new Date();
-  const yr=now.getFullYear();
-  const mo=String(now.getMonth()+1).padStart(2,'0');
-  const dy=String(now.getDate()).padStart(2,'0');
-  const hr=String(now.getHours()).padStart(2,'0');
-  const mn=String(now.getMinutes()).padStart(2,'0');
-  a.href=url;
-  a.download=`cardiac-log-backup-${yr}-${mo}-${dy}-${hr}${mn}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  // Show confirmation toast
-  showToast('✓ Backup downloaded — save to iCloud Drive or Files');
+function readFavorites(){
+  const raw=readRaw(FAV_KEY);
+  if(!raw)return[];
+  try{const v=JSON.parse(raw);return Array.isArray(v)?v:[];}
+  catch(e){console.error('Favorites unreadable',e);return[];}
 }
 
-function importBackup(input){
-  const file=input.files[0];
-  if(!file){return;}
-  const reader=new FileReader();
-  reader.onload=function(e){
-    try{
-      const backup=JSON.parse(e.target.result);
-      // Validate
-      if(!backup.cardiacLog_days){
-        alert('Invalid backup file — does not contain cardiac log data.');
-        input.value='';
-        return;
-      }
-      // Count days
-      const dayCount=Object.keys(backup.cardiacLog_days).length;
-      const favCount=(backup.cardiacLog_favorites||[]).length;
-      // Confirm before overwriting
-      const exportDate=backup.exported?new Date(backup.exported).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit'}):'unknown date';
-      const ok=confirm(`Restore backup from ${exportDate}?\n\nThis will restore:\n• ${dayCount} days of logged data\n• ${favCount} saved favorites\n\nYour current data will be replaced. This cannot be undone.`);
-      if(!ok){input.value='';return;}
-      // Restore
-      localStorage.setItem(STORAGE_KEY,JSON.stringify(backup.cardiacLog_days));
-      if(backup.cardiacLog_favorites){
-        localStorage.setItem(FAV_KEY,JSON.stringify(backup.cardiacLog_favorites));
-      }
-      input.value='';
-      // Reload
-      loadDay(currentDate);
-      drawWeightChart();
-      updateProgressTab();
-      showToast(`✓ Restored ${dayCount} days of data`);
-      // Re-check import buttons
-      checkImportsLoaded2();
-    }catch(err){
-      alert('Could not read backup file. Make sure it is a valid cardiac log backup JSON.');
-      input.value='';
-    }
+function exportBackup(){
+  const raw=readRaw(STORAGE_KEY);
+  const parsed=parseDays(raw);
+  // If the log is unreadable, export the exact text instead of an empty file.
+  if(!parsed.ok){downloadText(raw||'','cardiac-log-unreadable-'+Date.now()+'.txt');return;}
+  const backup={
+    version:2,
+    exported:new Date().toISOString(),
+    cardiacLog_days:parsed.days,
+    cardiacLog_favorites:readFavorites(),
+    cardiacLog_profile:PROFILE,
   };
+  const now=new Date();
+  const p=n=>String(n).padStart(2,'0');
+  downloadText(JSON.stringify(backup,null,2),
+    `cardiac-log-backup-${now.getFullYear()}-${p(now.getMonth()+1)}-${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}.json`,
+    'application/json');
+  try{localStorage.setItem(LAST_BACKUP_KEY,now.toISOString());}catch(e){console.error('Could not record backup time',e);}
+  hideBackupReminder();
+  updateBackupStatus();
+  showToast(`✓ Backup of ${countDays(parsed.days)} days downloaded — save it to iCloud Drive`);
+}
+
+// Validates a backup file. Returns {ok, days, favorites, profile, skipped, error}.
+function readBackupObject(text){
+  let b;
+  try{b=JSON.parse(text);}catch(e){return{ok:false,error:'This file is not valid JSON.'};}
+  if(!b||typeof b!=='object'||!b.cardiacLog_days||typeof b.cardiacLog_days!=='object'||Array.isArray(b.cardiacLog_days))
+    return{ok:false,error:'This file does not contain Cardiac Log data.'};
+  const days={};let skipped=0;
+  Object.entries(b.cardiacLog_days).forEach(([k,v])=>{
+    if(/^\d{4}-\d{2}-\d{2}$/.test(k)&&v&&typeof v==='object'&&!Array.isArray(v))days[k]=v;else skipped++;
+  });
+  return{ok:true,days,skipped,
+    favorites:Array.isArray(b.cardiacLog_favorites)?b.cardiacLog_favorites:[],
+    profile:b.cardiacLog_profile&&typeof b.cardiacLog_profile==='object'?normalizeProfile(b.cardiacLog_profile):null,
+    exported:b.exported};
+}
+
+function isBlank(v){return v===undefined||v===null||(typeof v==='string'&&v.trim()==='')||(Array.isArray(v)&&v.length===0);}
+
+// Fill only what's missing in `cur` from `inc`. Returns true if anything changed.
+function mergeDayInto(cur,inc){
+  let changed=false;
+  Object.keys(inc).forEach(k=>{
+    if(k==='labs'&&inc.labs&&typeof inc.labs==='object'){
+      if(!cur.labs||typeof cur.labs!=='object'){cur.labs={...inc.labs};changed=true;return;}
+      Object.keys(inc.labs).forEach(lk=>{if(isBlank(cur.labs[lk])&&!isBlank(inc.labs[lk])){cur.labs[lk]=inc.labs[lk];changed=true;}});
+      return;
+    }
+    if(isBlank(cur[k])&&!isBlank(inc[k])){cur[k]=inc[k];changed=true;}
+  });
+  return changed;
+}
+
+function readBackupFile(input,cb){
+  const file=input.files&&input.files[0];
+  if(!file)return;
+  const reader=new FileReader();
+  reader.onerror=()=>{alert('Could not open that file.');input.value='';};
+  reader.onload=e=>{input.value='';cb(readBackupObject(String(e.target.result||'')));};
   reader.readAsText(file);
+}
+
+function mergeBackup(input){
+  readBackupFile(input,res=>{
+    if(!res.ok){alert(res.error);return;}
+    if(!storageHealthy){alert('Your saved log is unreadable right now. Use "Replace with backup" instead.');return;}
+    const all=getAllDays();
+    let added=0,filled=0;
+    Object.entries(res.days).forEach(([date,day])=>{
+      if(!all[date]){all[date]=JSON.parse(JSON.stringify(day));added++;}
+      else if(mergeDayInto(all[date],day))filled++;
+    });
+    const favs=readFavorites();
+    const seen=new Set(favs.map(f=>JSON.stringify(f)));
+    let favAdded=0;
+    res.favorites.forEach(f=>{const s=JSON.stringify(f);if(!seen.has(s)){favs.push(f);seen.add(s);favAdded++;}});
+    if(!confirm(`Merge this backup?\n\n• ${added} new days will be added\n• ${filled} existing days get blank fields filled in\n• ${favAdded} favorites added\n\nNothing you already logged will be changed.`))return;
+    if(added||filled){if(!writeAllDays(all))return;}
+    if(favAdded){try{localStorage.setItem(FAV_KEY,JSON.stringify(favs));}catch(e){console.error(e);alert('Days merged, but favorites could not be saved ('+e.name+').');}}
+    let profileMsg='';
+    if(res.profile&&!profileIsEmpty(res.profile)){
+      if(profileIsEmpty(PROFILE)){if(saveProfile(res.profile)){fillProfileForm();profileMsg=' · profile loaded';}}
+      else profileMsg=' · your current profile was kept';
+    }
+    loadDay(currentDate);drawWeightChart();updateProgressTab();
+    showToast(`✓ Merged: ${added} added, ${filled} filled${profileMsg}`);
+  });
+}
+
+function savePreRestoreCopy(){
+  const payload=JSON.stringify({savedAt:new Date().toISOString(),days:readRaw(STORAGE_KEY),favorites:readRaw(FAV_KEY),profile:readRaw(PROFILE_KEY)});
+  try{localStorage.setItem(PRE_RESTORE_KEY,payload);return true;}
+  catch(e){console.error('Could not save undo copy',e);return false;}
+}
+
+function replaceWith(days,favorites,profile,label){
+  if(!savePreRestoreCopy()&&!confirm('There is not enough room to keep an undo copy.\n\nExport a backup first if you can. Replace anyway with NO undo?'))return false;
+  // Replacing is the one place a shrink is allowed, so clear the unreadable flag only after an undo copy exists.
+  storageHealthy=true;storageProblem='';
+  const alertBox=document.getElementById('storageAlert');if(alertBox)alertBox.remove();
+  if(!writeAllDays(days,{allowShrink:true}))return false;
+  if(favorites){try{localStorage.setItem(FAV_KEY,JSON.stringify(favorites));}catch(e){console.error(e);}}
+  if(profile&&!profileIsEmpty(profile)){saveProfile(profile);fillProfileForm();}
+  loadDay(currentDate);drawWeightChart();updateProgressTab();updateBackupStatus();
+  showToast(`✓ ${label}`);
+  return true;
+}
+
+function replaceBackup(input){
+  readBackupFile(input,res=>{
+    if(!res.ok){alert(res.error);return;}
+    const n=countDays(res.days);
+    const when=res.exported?new Date(res.exported).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit'}):'unknown date';
+    if(!confirm(`Replace ALL data with this backup from ${when}?\n\n• ${n} days in the file\n• ${countDays(getAllDays())} days on this phone now\n\nAn undo copy is kept on this phone.`))return;
+    replaceWith(res.days,res.favorites,res.profile,`Restored ${n} days (undo available)`);
+  });
+}
+
+function undoLastRestore(){
+  const raw=readRaw(PRE_RESTORE_KEY);
+  if(!raw){alert('There is no restore to undo.');return;}
+  let u;try{u=JSON.parse(raw);}catch(e){alert('The undo copy could not be read.');return;}
+  const d=parseDays(u.days);
+  if(!d.ok){alert('The undo copy could not be read.');return;}
+  if(!confirm(`Undo the last restore?\n\nThis puts back the ${countDays(d.days)} days you had on ${new Date(u.savedAt).toLocaleString()}.`))return;
+  storageHealthy=true;storageProblem='';
+  if(!writeAllDays(d.days,{allowShrink:true}))return;
+  try{
+    if(u.favorites)localStorage.setItem(FAV_KEY,u.favorites);
+    if(u.profile){localStorage.setItem(PROFILE_KEY,u.profile);PROFILE=loadProfile();applyProfile();fillProfileForm();}
+    localStorage.removeItem(PRE_RESTORE_KEY);
+  }catch(e){console.error(e);}
+  loadDay(currentDate);drawWeightChart();updateProgressTab();updateBackupStatus();
+  showToast('✓ Restore undone');
+}
+
+function restoreSnapshot(which){
+  const key=which==='daily'?SNAP_DAILY_KEY:SNAP_RECENT_KEY;
+  const at=readRaw(which==='daily'?SNAP_DAILY_AT_KEY:SNAP_RECENT_AT_KEY);
+  const d=parseDays(readRaw(key));
+  if(!d.ok||!readRaw(key)){alert('That safety copy is not available.');return;}
+  if(!confirm(`Restore the ${which} safety copy from ${at?new Date(at).toLocaleString():'unknown time'}?\n\n${countDays(d.days)} days. An undo copy of what you have now is kept.`))return;
+  replaceWith(d.days,null,null,`Restored ${which} safety copy (undo available)`);
+}
+
+function daysSince(iso){const t=Date.parse(iso||'');return isNaN(t)?null:Math.floor((Date.now()-t)/86400000);}
+
+function updateBackupStatus(){
+  const el=document.getElementById('backupStatus');
+  if(!el)return;
+  const last=daysSince(readRaw(LAST_BACKUP_KEY));
+  const rAt=readRaw(SNAP_RECENT_AT_KEY),dAt=readRaw(SNAP_DAILY_AT_KEY);
+  const fmt=iso=>iso?new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'none yet';
+  el.innerHTML=
+    `Last backup: <strong>${last===null?'never on this version':last===0?'today':last+' day'+(last===1?'':'s')+' ago'}</strong><br>`+
+    `Storage protection: <strong>${storagePersisted===true?'on':storagePersisted===false?'not granted by iOS':'checking…'}</strong><br>`+
+    `Safety copies on this phone: recent ${fmt(rAt)} · daily ${fmt(dAt)}${snapshotsDisabled?' (paused, storage tight)':''}`;
+  const undo=document.getElementById('undoRestoreBtn');
+  if(undo)undo.style.display=readRaw(PRE_RESTORE_KEY)?'':'none';
+  ['recent','daily'].forEach(w=>{
+    const b=document.getElementById(w+'SnapBtn');
+    if(b)b.style.display=readRaw(w==='daily'?SNAP_DAILY_KEY:SNAP_RECENT_KEY)?'':'none';
+  });
+}
+
+function hideBackupReminder(){const b=document.getElementById('backupReminder');if(b)b.remove();}
+function maybeShowBackupReminder(){
+  if(countDays(getAllDays())===0)return;
+  const last=daysSince(readRaw(LAST_BACKUP_KEY));
+  if(last!==null&&last<BACKUP_REMINDER_DAYS)return;
+  if(document.getElementById('backupReminder'))return;
+  const bar=document.createElement('div');
+  bar.id='backupReminder';
+  bar.style.cssText='margin:10px 16px;padding:12px 14px;border-radius:12px;background:#fff4e5;border:1px solid #f0c27b;color:#6b4300;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:space-between;';
+  bar.innerHTML=`<span>💾 ${last===null?'No backup recorded yet.':'Last backup was '+last+' days ago.'} Save one to iCloud Drive.</span>
+    <span style="display:flex;gap:6px;"><button onclick="exportBackup()" style="border:none;border-radius:8px;padding:7px 10px;background:#c0392b;color:#fff;font-weight:600;">Back up</button>
+    <button onclick="hideBackupReminder()" style="border:none;border-radius:8px;padding:7px 10px;background:transparent;color:#6b4300;">Later</button></span>`;
+  const app=document.querySelector('.tabs');
+  if(app&&app.parentNode)app.parentNode.insertBefore(bar,app);else document.body.prepend(bar);
+}
+
+function requestPersistentStorage(){
+  if(!(navigator.storage&&navigator.storage.persisted)){storagePersisted=false;updateBackupStatus();return;}
+  navigator.storage.persisted()
+    .then(p=>p?true:(navigator.storage.persist?navigator.storage.persist():false))
+    .then(r=>{storagePersisted=!!r;updateBackupStatus();})
+    .catch(e=>{console.warn('Persistent storage check failed',e);storagePersisted=false;updateBackupStatus();});
+}
+
+function startSafetyFeatures(){
+  applyProfile();fillProfileForm();
+  requestPersistentStorage();
+  updateBackupStatus();
+  maybeShowBackupReminder();
+  if(window.CARDIAC_LOG_ENV==='staging'&&typeof window.cardiacLogStagingSetup==='function')window.cardiacLogStagingSetup();
 }
 
 function showToast(msg){
@@ -2666,18 +2415,3 @@ function showToast(msg){
   setTimeout(()=>t.remove(),3200);
 }
 
-function checkImportsLoaded2(){
-  const all=getAllDays();
-  const hasHistory=Object.keys(all).some(d=>d<'2025-01-01');
-  const hBtn=document.getElementById('importHistoryBtn');
-  if(hasHistory&&hBtn){hBtn.textContent='History loaded ✓';hBtn.disabled=true;hBtn.className='import-btn done';}
-  const hasTrip=all['2025-04-03']&&all['2025-04-03'].meals&&all['2025-04-03'].meals.length>0;
-  const tBtn=document.getElementById('importTripBtn');
-  if(hasTrip&&tBtn){tBtn.textContent='2025 Trip loaded ✓';tBtn.disabled=true;tBtn.className='import-btn done';}
-  const hasRecovered=all['2025-03-30']&&all['2025-03-30'].diuretics&&all['2025-03-30'].diuretics.length>0;
-  const rBtn=document.getElementById('importRecoveredBtn');
-  if(hasRecovered&&rBtn){rBtn.textContent='Daily logs loaded ✓';rBtn.disabled=true;rBtn.className='import-btn done';}
-  const has2026Trip=localStorage.getItem(TRIP_2026_VERSION_KEY)==='done';
-  const t26Btn=document.getElementById('importTrip2026Btn');
-  if(has2026Trip&&t26Btn){t26Btn.textContent='2026 Trip loaded ✓';t26Btn.disabled=true;t26Btn.className='import-btn done';}
-}
