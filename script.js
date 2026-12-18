@@ -943,11 +943,67 @@ function updateBalance(){
   const netEl=document.getElementById('balNet');
   netEl.textContent=(net>=0?'+':'')+net+' mL';
   netEl.className='bc-val '+(net<=0?'bc-negative':'bc-positive');
+  updateCarryover(net);
   const totEl=document.getElementById('intakeTotal');
   if(fluidEntries.length>0){
     totEl.innerHTML=`<span>Total: <strong>${Math.round(totalOz)} oz / ${intakeMl} mL</strong></span>`;
     totEl.style.display='';
   } else totEl.style.display='none';
+}
+// ── Carryover from the day before ──
+// Shows the previous day's OWN net (never chained from earlier days, so the
+// number can't keep growing from unlogged losses like sweat and breathing).
+// Reads saved data only; never writes.
+function prevDateKey(iso){
+  const[y,m,d]=String(iso).split('-').map(Number);
+  if(!y||!m||!d)return null;
+  const dt=new Date(y,m-1,d);dt.setDate(dt.getDate()-1);
+  return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`;
+}
+function safeNum(v){const n=parseFloat(v);return Number.isFinite(n)&&n>0?n:0;}
+function savedDayNet(day){
+  if(!day||typeof day!=='object')return null;
+  const fluids=Array.isArray(day.fluids)?day.fluids:[];
+  const outputs=Array.isArray(day.outputs)?day.outputs:[];
+  const hasIn=fluids.some(f=>safeNum(f&&f.oz)>0);
+  const hasOut=outputs.some(o=>safeNum(o&&o.vol)>0);
+  if(!hasIn&&!hasOut)return null;
+  const inMl=ozToMl(fluids.reduce((s,f)=>s+safeNum(f&&f.oz),0));
+  const outMl=outputs.reduce((s,o)=>s+Math.round(safeNum(o&&o.vol)),0);
+  return{net:inMl-outMl,hasIn,hasOut};
+}
+function setBalCard(el,val){
+  if(!el)return;
+  if(val===null){el.textContent='—';el.className='bc-val bc-muted';return;}
+  el.textContent=(val>=0?'+':'')+val+' mL';
+  el.className='bc-val '+(val<=0?'bc-negative':'bc-positive');
+}
+let carryCache=null;
+function updateCarryover(todayNet){
+  const carryEl=document.getElementById('balCarry');
+  const runEl=document.getElementById('balRunning');
+  const noteEl=document.getElementById('balCarryNote');
+  if(!carryEl||!runEl)return;
+  // Cache per viewed day: the day before can't change while you type on this one,
+  // and re-reading the whole saved log on every keystroke is slow on a phone.
+  if(!carryCache||carryCache.date!==currentDate){
+    let p=null;
+    try{const k=prevDateKey(currentDate);p=k?savedDayNet(loadDayData(k)):null;}catch(e){p=null;}
+    carryCache={date:currentDate,prev:p};
+  }
+  const prev=carryCache.prev;
+  if(!prev){
+    setBalCard(carryEl,null);setBalCard(runEl,null);
+    if(noteEl)noteEl.textContent='Nothing logged the day before, so there is no carryover.';
+    return;
+  }
+  setBalCard(carryEl,prev.net);
+  setBalCard(runEl,prev.net+todayNet);
+  if(noteEl){
+    noteEl.textContent=!prev.hasIn?'Day before has output but no intake logged, so its carryover may read low.'
+      :!prev.hasOut?'Day before has intake but no output logged, so its carryover may read high.'
+      :'Running = day before\u2019s net + today\u2019s net. Sweat and breathing aren\u2019t counted.';
+  }
 }
 function getVoidMl(id){return parseInt(document.getElementById('out-vol-'+id)?.value||0)||0;}
 function syncMlBadge(id){const ml=getVoidMl(id);const b=document.getElementById('out-ml-'+id);if(b)b.textContent=ml+' mL';}

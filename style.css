@@ -707,6 +707,9 @@ canvas#weightChart { width: 100%; display: block; }
 .bc-val { font-size: 20px; font-weight: 600; margin-top: 2px; color: var(--text); font-family: 'JetBrains Mono', monospace; }
 .bc-positive { color: var(--amber) !important; }
 .bc-negative { color: var(--accent) !important; }
+.balance-row-carry { grid-template-columns: 1fr 1fr; }
+.bc-muted { color: var(--text3) !important; }
+.bc-note { font-size: 11px; color: var(--text3); margin-top: 6px; text-align: center; }
 
 /* ── FOOD / AI ENTRY ── */
 .ai-food-entry {

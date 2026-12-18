@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261030">
+<link rel="stylesheet" href="style.css?v=20261218">
 </head>
 <body>
 
@@ -230,6 +230,11 @@
         <div class="balance-card"><div class="bc-lbl">Output</div><div class="bc-val" id="balOut">—</div></div>
         <div class="balance-card"><div class="bc-lbl">Net</div><div class="bc-val" id="balNet">—</div></div>
       </div>
+      <div class="balance-row balance-row-carry">
+        <div class="balance-card"><div class="bc-lbl">From yesterday</div><div class="bc-val" id="balCarry">—</div></div>
+        <div class="balance-card"><div class="bc-lbl">Running</div><div class="bc-val" id="balRunning">—</div></div>
+      </div>
+      <div class="bc-note" id="balCarryNote"></div>
     </div>
   </div><!-- /tab-io -->
 
@@ -446,7 +451,7 @@
   </button>
 </div>
 
-<script src="env.js?v=20261030"></script>
-<script src="script.js?v=20261030"></script>
+<script src="env.js?v=20261218"></script>
+<script src="script.js?v=20261218"></script>
 </body>
 </html>
