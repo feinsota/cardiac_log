@@ -412,6 +412,7 @@ function collectState(){
   };
   return{
     weightAM:document.getElementById('weightAM').value||'',
+    weightTime:document.getElementById('weightTime')?.value||'',
     weightPrior:document.getElementById('weightPrior').value||'',
     edema:document.getElementById('edema').value||'',
     funcStatus:document.getElementById('funcStatus').value||'',
@@ -425,6 +426,7 @@ function restoreState(raw){
   const state=migrateDay(raw);
   clearForm();
   document.getElementById('weightAM').value=state.weightAM||'';
+  document.getElementById('weightTime').value=state.weightTime||'';
   document.getElementById('weightPrior').value=state.weightPrior||'';
   document.getElementById('edema').value=state.edema||'';
   document.getElementById('funcStatus').value=state.funcStatus||'';
@@ -532,7 +534,7 @@ function clearForm(){
   ['diureticLog','fluidList','outputLog','bmList','mealSections','exerciseLog'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.innerHTML='';
   });
-  ['weightAM','weightPrior','edema','funcStatus','notesField','labK','labNa','labCr','labBNP','labTSH','labFT4','labEvents'].forEach(id=>{
+  ['weightAM','weightTime','weightPrior','edema','funcStatus','notesField','labK','labNa','labCr','labBNP','labTSH','labFT4','labEvents'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.value='';
   });
   document.querySelectorAll('.lab-field input').forEach(el=>el.classList.remove('flagged-low','flagged-high'));
@@ -564,6 +566,14 @@ function loadDay(dateKey){
   setTimeout(()=>coachFetchWeather(),300); // today only; no-op until you turn weather on
 }
 
+// Stamp the weigh-in time the first time today's weight is typed (today only,
+// never overwrites a time that's already there).
+function stampWeightTime(){
+  const t=document.getElementById('weightTime');
+  if(!t||t.value||currentDate!==todayStr())return;
+  if(!parseFloat(document.getElementById('weightAM')?.value))return;
+  t.value=nowTime();
+}
 function autoCarryPriorWeight(dateKey){
   const all=getAllDays();
   // Find all dates before today that have a weight, sorted descending
@@ -1811,7 +1821,7 @@ ${profileLines(PROFILE.patientBlock||PROFILE.headline,'  ').join('\n')||'  (add 
 ───────────────────────────────────────────────────
 WEIGHT
 
-  Today (AM):       ${weightAM} lb
+  Today (AM):       ${weightAM} lb${document.getElementById('weightTime')?.value?'  (weighed '+document.getElementById('weightTime').value+')':''}
   Yesterday:        ${weightPrior} lb
   24-hr delta:      ${delta}
   Dry weight target: ${dryRangeText()}

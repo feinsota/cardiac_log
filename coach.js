@@ -41,11 +41,12 @@ function coachShortName(name){const s=String(name||'').trim().replace(/\s+/g,' '
 
 // ── one day, boiled down to the numbers the coach uses ──
 function coachDaySummary(day){
-  const out={health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
+  const out={weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
     steps:0,diuTaken:false,diuKnown:false,diuMin:null,liqCarb:0,late:false,lateKnown:false,lateMin:null,
     eveOz:0,timedFluids:false,foods:[],foodsMissingNa:0,weightPrior:NaN};
   if(!day||typeof day!=='object')return out;
   const w=cNum(day.weightAM);if(w>=50&&w<=700)out.w=w;
+  out.weighMin=cMin(day.weightTime);
   const wp=cNum(day.weightPrior);if(wp>=50&&wp<=700)out.weightPrior=wp;
   (Array.isArray(day.meals)?day.meals:[]).forEach(m=>{
     if(!m||!Array.isArray(m.foods))return;
@@ -234,6 +235,9 @@ function coachPatterns(L,refDate){
   // missed diuretic days
   const off=pairs.filter(p=>p.s.diuKnown&&!p.s.diuTaken),on=pairs.filter(p=>p.s.diuTaken);
   if(off.length>=5&&on.length>=8){const d=meanY(off)-meanY(on);if(d>=0.3)P.noDiu={diff:d,n:off.length};}
+  // usual weigh-in time, last 60 days
+  const wTimes=dates.filter(d=>d>=cAddDays(refDate,-60)&&d<refDate).map(d=>sums[d].weighMin).filter(v=>v!==null);
+  if(wTimes.length>=7)P.weighUsual=cMedian(wTimes);
   // usual diuretic time, last 60 days
   const recentDiu=dates.filter(d=>d>=cAddDays(refDate,-60)&&d<refDate).map(d=>sums[d].diuMin).filter(v=>v!==null);
   if(recentDiu.length>=7)P.diuUsual=cMedian(recentDiu);
@@ -355,6 +359,10 @@ function coachTips(all,dateKey,now){
     add(0,'alert','⚠️',`Up <b>${cLb(s.w-prevW)} lb</b> since yesterday. That's at your ${cLb(alertLb)} lb call threshold, so check in with ${cEsc(team)}.`);
   }
 
+  // weigh-in far from your usual time: the number may not compare cleanly
+  if(P.weighUsual!==undefined&&s.weighMin!==null&&Number.isFinite(s.w)&&Math.abs(s.weighMin-P.weighUsual)>=90){
+    add(1.5,'info','⏰',`${isToday?'You weighed':'Weighed'} at ${cClock(s.weighMin)}, ${s.weighMin>P.weighUsual?'later':'earlier'} than your usual ${cClock(P.weighUsual)}, so ${isToday?"today's":"that"} number may not compare cleanly with other mornings.`);
+  }
   if(isToday){
     // 2. forecast
     if(fc){

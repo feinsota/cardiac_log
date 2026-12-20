@@ -1091,3 +1091,6 @@ input[id^="food-potassium"] {
 .coach-import { width: 100%; margin: 2px 0 6px; padding: 8px; font-size: 13px; font-weight: 600; color: var(--primary); background: var(--primary-light); border: 1px solid var(--primary); border-radius: var(--radius-sm); cursor: pointer; font-family: 'Inter', sans-serif; }
 .coach-btns { display: flex; gap: 6px; }
 .coach-btns .coach-import { flex: 1; }
+.weigh-time-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.weigh-time-row label { font-size: 11.5px; color: var(--text2); font-weight: 500; }
+.weigh-time-row input { width: 110px; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; font-size: 14px; color: var(--text); outline: none; font-family: 'Inter', sans-serif; }
