@@ -1127,3 +1127,5 @@ button.cc-item small { font-size: 10.5px; opacity: 0.85; }
 .ccs-seg button { font-size: 11.5px; padding: 4px 8px; border: none; background: var(--surface); color: var(--text2); cursor: pointer; font-family: 'Inter', sans-serif; }
 .ccs-seg button.on { background: var(--primary); color: #fff; }
 .cc-flash { outline: 2px solid var(--amber-mid); outline-offset: 3px; border-radius: 6px; transition: outline-color 0.3s; }
+.coach-notes { margin: 6px 0 4px; padding-left: 18px; font-size: 12.5px; color: var(--text2); line-height: 1.45; }
+.coach-notes li { margin-bottom: 3px; }

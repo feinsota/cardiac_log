@@ -10,8 +10,11 @@ const COACH_WINDOW_DAYS=365;         // learn from up to 12 months
 const COACH_MIN_PAIRS=40;            // day→next-morning pairs needed before trusting a personal model
 const COACH_LATE_MIN=20*60;          // "late" eating = 8 PM or later
 const COACH_LATE_NAME=/snack|late|night|dessert|midnight/i;
-const COACH_SIGNS={na:1,inL:1,outL:-1,steps:-1,diu:-1,late:1,back:1,liqCarb:1,dev:-1};
-const COACH_FEATS=['na','inL','outL','steps','diu','late','back','liqCarb','dev'];
+// 0 = direction left to your data (evening vs morning dosing can go either way)
+const COACH_SIGNS={na:1,na1:1,inL:1,eveIn:1,outL:-1,steps:-1,diu:-1,loop:-1,metol:-1,diuEve:0,late:1,back:1,liqCarb:1,dev:-1};
+const COACH_FEATS=['na','na1','inL','eveIn','outL','steps','diu','loop','metol','diuEve','late','back','liqCarb','dev'];
+// Loop diuretic oral equivalents (furosemide 40 mg ≈ torsemide 20 mg ≈ bumetanide 1 mg), in units of furosemide 40 mg.
+const COACH_LOOP_EQ={furosemide:1/40,lasix:1/40,torsemide:1/20,demadex:1/20,soaanz:1/20,bumetanide:1,bumex:1};
 const COACH_DAYNAMES=['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'];
 
 // ── small helpers ──
@@ -27,6 +30,7 @@ function cMg(n){return Math.round(n).toLocaleString('en-US')+' mg';}
 function cLb(n,signed){const s=Math.abs(n)<0.05?'0.0':Math.abs(n).toFixed(1);return signed?(n>=0.05?'+':n<=-0.05?'−':'')+s:s;}
 function cMedian(a){if(!a.length)return NaN;const s=[...a].sort((x,y)=>x-y);const m=Math.floor(s.length/2);return s.length%2?s[m]:(s[m-1]+s[m])/2;}
 function cMean(a){return a.length?a.reduce((s,v)=>s+v,0)/a.length:NaN;}
+function coachTeam(){const t=typeof careTeam==='function'?careTeam():'';return !t||t==='care team'?'your care team':t;}
 function cEsc(s){return typeof escapeHtml==='function'?escapeHtml(s):String(s);}
 
 // Food descriptions are free text ("2 pieces By Antidote scallion pancake").
@@ -41,7 +45,7 @@ function coachShortName(name){const s=String(name||'').trim().replace(/\s+/g,' '
 
 // ── one day, boiled down to the numbers the coach uses ──
 function coachDaySummary(day){
-  const out={appetite:NaN,amKcal:0,midKcal:0,pmKcal:0,timedKcal:0,weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
+  const out={loopEq:0,metol:false,appetite:NaN,amKcal:0,midKcal:0,pmKcal:0,timedKcal:0,weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
     steps:0,diuTaken:false,diuKnown:false,diuMin:null,liqCarb:0,late:false,lateKnown:false,lateMin:null,
     eveOz:0,timedFluids:false,foods:[],foodsMissingNa:0,weightPrior:NaN};
   if(!day||typeof day!=='object')return out;
@@ -88,6 +92,9 @@ function coachDaySummary(day){
   (Array.isArray(day.exercise)?day.exercise:[]).forEach(e=>{out.steps+=cPos(e&&e.steps);});
   (Array.isArray(day.diuretics)?day.diuretics:[]).forEach(d=>{
     if(d&&String(d.drug||'').trim()&&cPos(d.dose)>0){
+      const drug=String(d.drug).toLowerCase().trim();
+      if(COACH_LOOP_EQ[drug])out.loopEq+=cPos(d.dose)*COACH_LOOP_EQ[drug];
+      if(drug==='metolazone'||drug==='zaroxolyn')out.metol=true;
       out.diuTaken=true;const t=cMin(d.time);if(t!==null)out.diuMin=out.diuMin===null?t:Math.min(out.diuMin,t);
     }
   });
@@ -108,10 +115,15 @@ function coachDayShape(s){
   return 'mixed';
 }
 // Model inputs for one day. NaN = not logged (the model fills in your typical value).
-function coachFeatures(s,dev){
+function coachFeatures(s,dev,prev){
   return{
     na:s.naLogged?s.na/1000:NaN,
+    na1:prev&&prev.naLogged?prev.na/1000:NaN,              // salt from the day before still holds water
     inL:s.inLogged?s.inOz*0.0295735:NaN,
+    eveIn:s.timedFluids?s.eveOz*0.0295735:NaN,             // fluids after 6 PM (needs drink times)
+    loop:s.diuKnown?s.loopEq:NaN,                          // dose intensity, furosemide 40 mg units
+    metol:s.diuKnown?(s.metol?1:0):NaN,
+    diuEve:s.diuTaken&&s.diuMin!==null?(s.diuMin>=16*60?1:0):NaN,
     outL:s.outLogged?s.outMl/1000:NaN,
     steps:s.steps>0?s.steps/1000:NaN,
     diu:s.diuKnown?(s.diuTaken?1:0):NaN,
@@ -158,7 +170,7 @@ function coachFitSigned(rows,feats){
   let fs=[...feats];
   for(let it=0;it<=feats.length;it++){
     const m=coachFitRidge(rows,fs,0.08);if(!m)return null;
-    const bad=fs.filter(f=>m.coef[f]*COACH_SIGNS[f]<0);
+    const bad=fs.filter(f=>COACH_SIGNS[f]&&m.coef[f]*COACH_SIGNS[f]<0);
     if(!bad.length)return m;
     bad.sort((a,b)=>Math.abs(m.coef[b]*m.sd[b])-Math.abs(m.coef[a]*m.sd[a]));
     fs=fs.filter(f=>f!==bad[0]);
@@ -195,7 +207,7 @@ function coachLearn(all,refDate){
     if(!Number.isFinite(a)||!Number.isFinite(b))return;
     const delta=b-a;if(Math.abs(delta)>6)return; // a 6+ lb overnight swing is almost certainly a typo
     const age=cDaysBetween(d,refDate);
-    res.pairs.push({date:d,s:sums[d],x:coachFeatures(sums[d],res.devOf(d)),y:delta,wt:Math.exp(-age/150)});
+    res.pairs.push({date:d,s:sums[d],x:coachFeatures(sums[d],res.devOf(d),sums[cAddDays(d,-1)]),y:delta,wt:Math.exp(-age/150)});
   });
   res.n=res.pairs.length;
   const naPairs=res.pairs.filter(p=>Number.isFinite(p.x.na)).length;
@@ -215,6 +227,11 @@ function coachLearn(all,refDate){
       if(maeM<res.maeNaive*0.97){
         res.model=coachFitSigned(res.pairs,feats);
         res.mae=maeM;
+        // How far off the model was on days it never saw → the projection range.
+        const resid=test.map(p=>p.y-coachPredictDelta(mt,p.x)).sort((a,b)=>a-b);
+        const q=f=>{const i=(resid.length-1)*f,lo=Math.floor(i),hi=Math.ceil(i);return resid[lo]+(resid[hi]-resid[lo])*(i-lo);};
+        if(resid.length>=15){res.q10=q(0.1);res.q90=q(0.9);}
+        else{res.q10=-1.6*maeM;res.q90=1.6*maeM;} // ~80% band if errors are roughly normal
       }
     }
   }
@@ -319,10 +336,11 @@ function coachForecast(all,dateKey,L,now){
   const trend7=weighed.length>=7?L.sums[weighed[weighed.length-1]].w-L.sums[weighed[weighed.length-7]].w:slope*7;
   const f={base,baseDate,trend7,slope,factors:[],personal:false,n:L.n};
   if(L.model){
-    const m=L.model;const x=coachFeatures(s,L.devOf(baseDate));
-    // Mid-day, totals so far aren't the day's totals. Until 10 PM today, each running
+    const m=L.model;const prevS=L.sums[cAddDays(dateKey,-1)]||coachDaySummary(all[cAddDays(dateKey,-1)]);
+    const x=coachFeatures(s,L.devOf(baseDate),prevS);
+    // Mid-day, totals so far aren't the day's totals. Until 8 PM today, each running
     // amount counts as at least your typical day, so a half-logged day can't look "light".
-    const partial=dateKey===cIso(now)&&now.getHours()<22;
+    const partial=dateKey===cIso(now)&&now.getHours()<20; // from 8 PM on, the day counts as finished
     if(partial)['na','inL','outL','steps','liqCarb'].forEach(k=>{if(Number.isFinite(x[k])&&m.mean[k]!==undefined&&x[k]<m.mean[k])x[k]=NaN;});
     if(partial&&!s.late)x.late=NaN;
     if(partial&&!(x.back===1&&now.getHours()>=17))x.back=NaN; // the day's shape isn't settled until evening
@@ -333,10 +351,17 @@ function coachForecast(all,dateKey,L,now){
       delta+=m.coef[k]*v;
       if(logged){const c=m.coef[k]*(v-m.mean[k]);parts.push({k,c,v});}
     });
-    f.delta=delta;f.predicted=base+delta;f.range=Math.max(0.3,L.mae);f.personal=true;
+    f.delta=delta;f.predicted=base+delta;f.personal=true;
+    // Range: the model's real misses on held-out days, widened for anything not logged today.
+    const zMiss=[];let extra=0;
+    m.feats.forEach(k=>{if(!Number.isFinite(x[k])&&k!=='dev'){const sdv=m.sd[k]*Math.abs(m.coef[k]);if(sdv>=0.05){extra+=sdv*sdv;zMiss.push(k);}}});
+    const widen=1.28*Math.sqrt(extra);
+    let lo=Math.min(-0.3,L.q10-widen),hi=Math.max(0.3,L.q90+widen);
+    f.lo=f.predicted+lo;f.hi=f.predicted+hi;f.range=(hi-lo)/2;f.missing=zMiss;
     const label={na:v=>`Sodium ${cMg(v*1000)}`,inL:v=>`Fluids in ${Math.round(v*1000)} mL`,outL:v=>`Urine out ~${Math.round(v*1000)} mL`,
       steps:v=>`${Math.round(v*1000).toLocaleString('en-US')} steps`,diu:v=>v?'Diuretic taken':'No diuretic',late:v=>v?'Late eating':'No late eating',back:v=>v?'Empty morning, most food after 3 PM':'Food spread through the day',
-      liqCarb:v=>`Liquid carbs ${Math.round(v*50)} g`,dev:v=>v>0?`Weight is ${cLb(v)} lb above your 2 week norm`:`Weight is ${cLb(-v)} lb under your 2 week norm`};
+      liqCarb:v=>`Liquid carbs ${Math.round(v*50)} g`,na1:v=>`Yesterday's sodium ${cMg(v*1000)}`,eveIn:v=>`Fluids after 6 PM ${Math.round(v*1000)} mL`,
+      loop:v=>`Diuretic dose (${(v*40).toFixed(0)} mg furosemide equivalent)`,metol:v=>v?'Metolazone taken':'No metolazone',diuEve:v=>v?'Evening diuretic dose':'Daytime diuretic dose',dev:v=>v>0?`Weight is ${cLb(v)} lb above your 2 week norm`:`Weight is ${cLb(-v)} lb under your 2 week norm`};
     f.factors=parts.filter(p=>Math.abs(p.c)>=0.1).sort((a,b)=>Math.abs(b.c)-Math.abs(a.c))
       .map(p=>({text:`${label[p.k](p.v)}: ${cLb(p.c,true)} lb vs a typical day`,c:p.c,k:p.k}));
   } else {
@@ -355,7 +380,8 @@ function coachForecast(all,dateKey,L,now){
     else if(st>=5000)add(-0.2,`${st.toLocaleString('en-US')} steps (moderate)`,'steps');
     else if(st>=2000)add(-0.1,`${st.toLocaleString('en-US')} steps (light)`,'steps');
     const intercept=(sy-slope*sx)/n;
-    f.predicted=intercept+slope*n+adj;f.delta=f.predicted-base;f.range=1.0;
+    f.predicted=intercept+slope*n+adj;f.delta=f.predicted-base;f.range=1.5;
+    f.lo=f.predicted-1.5;f.hi=f.predicted+1.5;f.missing=[];
   }
   return f;
 }
@@ -375,7 +401,7 @@ function coachTips(all,dateKey,now){
   const alertLb=(typeof PROFILE!=='undefined'&&PROFILE.alertGainLb)||2;
   const prevW=Number.isFinite(s.weightPrior)?s.weightPrior:(()=>{const y=L.sums[cAddDays(dateKey,-1)];return y?y.w:NaN;})();
   if(Number.isFinite(s.w)&&Number.isFinite(prevW)&&s.w-prevW>=alertLb){
-    const team=typeof careTeam==='function'?careTeam():'your care team';
+    const team=coachTeam();
     add(0,'alert','⚠️',`Up <b>${cLb(s.w-prevW)} lb</b> since yesterday. That's at your ${cLb(alertLb)} lb call threshold, so check in with ${cEsc(team)}.`);
   }
 
@@ -383,17 +409,32 @@ function coachTips(all,dateKey,now){
   if(P.weighUsual!==undefined&&s.weighMin!==null&&Number.isFinite(s.w)&&Math.abs(s.weighMin-P.weighUsual)>=90){
     add(1.5,'info','⏰',`${isToday?'You weighed':'Weighed'} at ${cClock(s.weighMin)}, ${s.weighMin>P.weighUsual?'later':'earlier'} than your usual ${cClock(P.weighUsual)}, so ${isToday?"today's":"that"} number may not compare cleanly with other mornings.`);
   }
+  const projAll=coachProjLoad();
+  const yP=projAll[cAddDays(dateKey,-1)];
+  if(isToday&&yP){
+    const st=coachProjStats(all,dateKey,30);
+    const rate=st.n>=5?` <span class="coach-sub">Last ${st.n} projections: ${st.hit} landed in range.</span>`:'';
+    if(Number.isFinite(s.w)){
+      const c=coachProjCompare(yP,s.w);
+      if(c.k==='in')add(1.2,'good','🎯',`This morning's <b>${s.w.toFixed(1)} lb</b> landed inside last night's projected range (${yP.lo.toFixed(1)} to ${yP.hi.toFixed(1)}).${rate}`);
+      else if(c.k==='above')add(1.2,'warn','🎯',`This morning's <b>${s.w.toFixed(1)} lb</b> is ${cLb(c.d)} lb above last night's projected range (${yP.lo.toFixed(1)} to ${yP.hi.toFixed(1)}). Common reasons: salt or a late meal that wasn't fully logged, less urine than usual, or weighing at a different time. If it keeps climbing or you notice swelling or shortness of breath, contact ${cEsc(coachTeam())}.${rate}`);
+      else add(1.2,'info','🎯',`This morning's <b>${s.w.toFixed(1)} lb</b> is ${cLb(c.d)} lb below last night's projected range (${yP.lo.toFixed(1)} to ${yP.hi.toFixed(1)}). Often that's a light dinner, a strong diuretic response or a hot day. If you feel dizzy or unusually tired, mention it to your care team.${rate}`);
+    } else add(1.2,'info','🎯',`Last night's projection for this morning: <b>${yP.lo.toFixed(1)} to ${yP.hi.toFixed(1)} lb</b> (most likely ${yP.mid.toFixed(1)}).${rate}`);
+  }
   if(isToday){
     // 2. forecast
-    if(fc){
+    if(fc&&nowMin>=20*60){
+      const notes=coachHFNotes(all,dateKey,fc,L).slice(0,4);
+      add(1,fc.hi-(Number.isFinite(s.w)?s.w:fc.base)>=alertLb?'warn':'info','🌙',`Tonight's projection for tomorrow morning: <b>${fc.lo.toFixed(1)} to ${fc.hi.toFixed(1)} lb</b> (most likely ${fc.predicted.toFixed(1)}).<ul class="coach-notes">${notes.map(n=>`<li>${cEsc(n)}</li>`).join('')}</ul><span class="coach-sub">${(()=>{if(!fc.personal)return 'General estimate while it learns your patterns.';const st=coachProjStats(all,dateKey,30);return st.n>=10?`From your last ${fc.n} mornings. Past ranges caught ${st.hit} of your last ${st.n} mornings.`:`From your last ${fc.n} mornings. The range is built to catch about 8 in 10 mornings; the app will show its real hit rate as it builds up.`;})()} It locks in when you log tomorrow's weight.</span>`);
+    } else if(fc){
       const top=fc.factors[0];
       const src=fc.personal?`Based on your last ${fc.n} mornings. Usually within ${cLb(fc.range)} lb.`:'General estimate until there are about 40 days of history.';
       const scope=fc.partial?' Counts what you have logged; the rest of today is assumed typical.':'';
       add(1,fc.delta>=0.5?'warn':fc.delta<=-0.3?'good':'info','⚖️',
-        `Tomorrow morning: about <b>${fc.predicted.toFixed(1)} lb</b> (${cLb(fc.delta,true)})${top?`. Biggest factor: ${cEsc(top.text.split(':')[0].toLowerCase())} (${cLb(top.c,true)} lb)`:''}. <span class="coach-sub">${src}${scope}</span>`);
+        `Tomorrow morning: about <b>${fc.predicted.toFixed(1)} lb</b> (${cLb(fc.delta,true)}), likely ${fc.lo.toFixed(1)} to ${fc.hi.toFixed(1)}${top?`. Biggest factor: ${cEsc(top.text.split(':')[0].toLowerCase())} (${cLb(top.c,true)} lb)`:''}. <span class="coach-sub">${src}${scope}</span>`);
     }
     // appetite + meal timing
-    const team=typeof careTeam==='function'?careTeam():'your care team';
+    const team=coachTeam();
     const A=P.appetite;
     if(Number.isFinite(s.appetite)&&s.appetite<=2){
       const often=A&&A.n7>=4&&A.low7+1>=4?` That makes ${A.low7+1} of your last ${A.n7+1} mornings with low appetite. Changes in appetite are worth mentioning to ${cEsc(team)}.`:'';
@@ -472,8 +513,13 @@ function coachTips(all,dateKey,now){
   } else {
     // recap of a past day
     const nx=L.sums[cAddDays(dateKey,1)]||coachDaySummary(all[cAddDays(dateKey,1)]);
-    if(Number.isFinite(s.w)&&Number.isFinite(nx.w))
+    const dP=projAll[dateKey];
+    if(Number.isFinite(nx.w)&&dP){
+      const c=coachProjCompare(dP,nx.w);
+      add(1,c.k==='in'?'good':c.k==='above'?'warn':'info','🎯',`Projected for the next morning: ${dP.lo.toFixed(1)} to ${dP.hi.toFixed(1)} lb. Actual: <b>${nx.w.toFixed(1)} lb</b> (${c.k==='in'?'in range':cLb(c.d)+' lb '+c.k+' the range'}).${dP.backtest?' <span class="coach-sub">Back tested from your history.</span>':''}`);
+    } else if(Number.isFinite(s.w)&&Number.isFinite(nx.w))
       add(1,nx.w-s.w>=0.5?'warn':nx.w-s.w<=-0.3?'good':'info','⚖️',`Next morning: <b>${nx.w.toFixed(1)} lb</b> (${cLb(nx.w-s.w,true)}).`);
+    else if(dP)add(1,'info','🌙',`Projected for the next morning: <b>${dP.lo.toFixed(1)} to ${dP.hi.toFixed(1)} lb</b> (most likely ${dP.mid.toFixed(1)}).<ul class="coach-notes">${(dP.notes||[]).slice(0,4).map(n=>`<li>${cEsc(n)}</li>`).join('')}</ul>`);
     if(s.naLogged)add(2,s.na>COACH_NA_TARGET?'warn':'good','🧂',`Sodium: <b>${cMg(s.na)}</b> (${s.na>COACH_NA_TARGET?'over':'within'} your ${cMg(COACH_NA_TARGET)} target).`);
     if(s.kcal>0)add(3,'info','🍗',`Protein ${Math.round(s.prot)} g, carbs ${Math.round(s.carb)} g, ${Math.round(s.kcal).toLocaleString('en-US')} kcal.`);
     const apl={1:'none',2:'low',3:'normal',4:'hungry',5:'very hungry'}[s.appetite];
@@ -537,7 +583,7 @@ function renderCoach(){
 }
 // keep time-of-day tips fresh while the app sits open
 setInterval(()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();if(typeof updateCompletion==='function')updateCompletion();}},5*60*1000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();coachFetchWeather();if(typeof updateCompletion==='function')updateCompletion();}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){try{coachFreezeProjections();}catch(e){}renderCoach();coachFetchWeather();if(typeof updateCompletion==='function')updateCompletion();}});
 
 // ════════════════════════════════════════════════════════════════════════
 // APPLE HEALTH + WEATHER IMPORT
@@ -822,4 +868,117 @@ function coachAnotherTip(trig){
   if(!tip){showToast&&showToast("That's every tip on this topic for now");return;}
   picks[trig]={id:tip.id,food:cur?cur.food:''};m.seen[tip.id]=day;
   coachMemSave(m,todayStr());renderCoach();
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// NIGHTLY PROJECTION for the next morning's weigh-in.
+// A web app can't wake up at 11:59 PM, so each finished day's projection is
+// built from that whole day the next time the app opens, and it keeps updating
+// if you back-log that day, until the next morning's weight is entered. Then
+// it's locked. The model for day D only learns from mornings up to D, so it
+// never sees the number it's projecting.
+// Stored separately (cardiacLog_projections) so it can never touch logged data.
+// ════════════════════════════════════════════════════════════════════════
+const PROJ_KEY='cardiacLog_projections';
+function coachProjLoad(){try{const o=JSON.parse(localStorage.getItem(PROJ_KEY)||'{}');return o&&typeof o==='object'?o:{};}catch(e){return{};}}
+function coachProjSave(o){
+  const keys=Object.keys(o).sort();while(keys.length>400)delete o[keys.shift()];
+  try{localStorage.setItem(PROJ_KEY,JSON.stringify(o));}catch(e){}
+}
+function coachEndOfDay(iso){const d=cDate(iso);d.setHours(23,59,0,0);return d;}
+
+// Plain-language reasoning, the way a heart failure clinic would walk through a day.
+function coachHFNotes(all,dateKey,f,L){
+  const notes=[];const add=(pri,t)=>notes.push({pri,t});
+  const s=L.sums[dateKey]||coachDaySummary(all[dateKey]);
+  const prev=L.sums[cAddDays(dateKey,-1)]||coachDaySummary(all[cAddDays(dateKey,-1)]);
+  const P=L.patterns||{};
+  const alertLb=(typeof PROFILE!=='undefined'&&PROFILE.alertGainLb)||2;
+  const ref=Number.isFinite(s.w)?s.w:f.base;
+  // thresholds first
+  if(f.predicted-ref>=alertLb)add(0,`Most likely about ${cLb(f.predicted-ref)} lb above today's weight, which is at your ${cLb(alertLb)} lb call threshold. If tomorrow's scale confirms it, follow your care team's plan.`);
+  else if(f.hi-ref>=alertLb&&f.predicted-ref>=alertLb/2)add(0.2,`A gain that reaches your ${cLb(alertLb)} lb call threshold can't be ruled out. If tomorrow's scale shows it, follow your care team's plan.`);
+  const wk=L.weighed.filter(d=>d<=dateKey&&d>=cAddDays(dateKey,-6));
+  if(wk.length>=4){const w0=L.sums[wk[0]].w;if(f.predicted-w0>=5)add(0.5,`Projected about ${cLb(f.predicted-w0)} lb above ${cDaysBetween(wk[0],cAddDays(dateKey,1))} days ago. Many heart failure plans flag about 5 lb in a week; check what yours says.`);}
+  // salt, today and yesterday
+  if(s.naLogged&&prev&&prev.naLogged&&s.na+prev.na>3500)add(1,`Two day salt load: ${cMg(prev.na)} yesterday and ${cMg(s.na)} today. Sodium pulls water into the body and can hold it for a day or two, so tomorrow can carry some of both days.`);
+  else if(s.naLogged&&s.na>2000)add(1.2,`Sodium was ${cMg(s.na)} today. Extra salt usually shows up as water weight over the next 1 to 2 mornings.`);
+  else if(s.naLogged&&s.na<=COACH_NA_TARGET&&prev&&prev.naLogged&&prev.na>2000)add(2,`Lower salt today after a salty yesterday. Some of yesterday's retained water may still be leaving, which can show as a drop over the next day or two.`);
+  // diuretic
+  if(s.diuKnown&&!s.diuTaken)add(1,'No diuretic today. Without it the kidneys usually clear less fluid overnight, so the morning number tends to run higher.');
+  else if(s.diuTaken&&s.diuMin!==null&&s.diuMin>=16*60)add(2.5,`Diuretic taken at ${cClock(s.diuMin)}. Loop diuretics do most of their work over the next several hours, so much of tonight's fluid loss lands before the morning weigh-in (often with more bathroom trips overnight).`);
+  if(s.metol)add(1.5,'Metolazone adds to a loop diuretic\'s effect, so a bigger drop than usual is possible. Your care team usually watches potassium and sodium closely when it\'s used.');
+  if(!s.diuKnown)add(3,'No diuretic logged for today, so the range is wider.');
+  // intake / output balance
+  if(s.inLogged&&s.outLogged){
+    const net=Math.round(s.inOz*29.5735)-s.outMl;
+    add(3.5,`Logged in about ${Math.round(s.inOz*29.5735).toLocaleString('en-US')} mL, out about ${s.outMl.toLocaleString('en-US')} mL (${net>=0?'+':''}${net.toLocaleString('en-US')} mL). Breathing and skin also lose several hundred mL a day that never get logged, ${net>0?'so a small plus on paper is normal':'so a minus on paper usually means real fluid came off'}. Urine estimates by size are rough.`);
+  } else if(s.inLogged&&!s.outLogged)add(3,'No urine output logged today, so the fluid side of the projection is less certain and the range is wider.');
+  // food in the gut, eating pattern
+  if(s.late||coachDayShape(s)==='back')add(4,'A large or late evening meal is partly still in the gut at weigh-in, which can add a few tenths of a pound on its own. That isn\'t fluid.');
+  if(Number.isFinite(s.appetite)&&s.appetite<=2&&s.kcal>0&&s.kcal<900)add(4.5,'Ate lightly today. Less food in the gut can make tomorrow read a bit lower, so a small drop may reflect that rather than fluid loss.');
+  // drift toward baseline
+  const dev=L.devOf?L.devOf(f.baseDate):NaN;
+  if(Number.isFinite(dev)&&Math.abs(dev)>=1)add(5,`Today sits ${cLb(Math.abs(dev))} lb ${dev>0?'above':'below'} your 2 week norm. Day to day weight tends to drift back toward it.`);
+  // heat
+  const h=s.health;const hi=h&&Number.isFinite(h.tempHi)?h.tempHi:NaN;
+  if(hi>=85)add(5.5,`It was hot (${Math.round(hi)}°F). Sweat losses can lower tomorrow's number a little. That kind of drop isn't the same as clearing retained fluid.`);
+  // consistency
+  if(P.weighUsual!==undefined)add(7,`For the fairest comparison, weigh around ${cClock(P.weighUsual)}, after the bathroom and before eating or drinking.`);
+  else add(7,'For the fairest comparison, weigh at your usual time, after the bathroom and before eating or drinking.');
+  if(!f.personal)add(6,'This is a general estimate while the app learns your patterns, so the range is wide on purpose.');
+  return notes.sort((a,b)=>a.pri-b.pri).map(n=>n.t);
+}
+
+function coachMakeProjection(all,D){
+  const L=coachLearn(all,D);
+  const f=coachForecast(all,D,L,coachEndOfDay(D));
+  if(!f)return null;
+  return{mid:+f.predicted.toFixed(1),lo:+f.lo.toFixed(1),hi:+f.hi.toFixed(1),personal:f.personal,n:f.n,
+    base:+f.base.toFixed(1),notes:coachHFNotes(all,D,f,L).slice(0,5),missing:f.missing||[],at:new Date().toISOString()};
+}
+
+// Lock in finished days. Recent days refresh until the next morning's weight is in.
+function coachFreezeProjections(){
+  if(typeof getAllDays!=='function')return;
+  const all=getAllDays();const proj=coachProjLoad();const today=todayStr();let changed=false;
+  for(let k=1;k<=3;k++){
+    const D=cAddDays(today,-k);const day=all[D];
+    if(!day||(typeof dayHasContent==='function'&&!dayHasContent(day)))continue;
+    const nx=all[cAddDays(D,1)];const nextW=nx&&cNum(nx.weightAM)>0;
+    const cur=proj[D];
+    if(cur&&cur.locked)continue;
+    let p;try{p=coachMakeProjection(all,D);}catch(e){console.warn('Projection failed',e);continue;}
+    if(!p)continue;
+    if(nextW){p.locked=true;if(!cur)p.afterWeighIn=true;} // made after the weigh-in, still without using it
+    if(!cur||cur.mid!==p.mid||cur.lo!==p.lo||cur.hi!==p.hi||!!cur.locked!==!!p.locked){proj[D]=cur&&!p.locked?{...p,firstAt:cur.firstAt||cur.at}:p;changed=true;}
+  }
+  if(changed)coachProjSave(proj);
+  // one time back-test over the last 30 days so the hit rate means something from day one
+  if(!localStorage.getItem(PROJ_KEY+'_backfilled')){
+    const days=[];for(let k=4;k<=33;k++){const D=cAddDays(today,-k);if(all[D]&&!proj[D])days.push(D);}
+    const step=()=>{
+      const D=days.shift();
+      if(!D){try{localStorage.setItem(PROJ_KEY+'_backfilled','1');}catch(e){}if(typeof renderCoach==='function')renderCoach();return;}
+      try{const p=coachMakeProjection(all,D);if(p){p.locked=true;p.backtest=true;const o=coachProjLoad();o[D]=p;coachProjSave(o);}}catch(e){}
+      setTimeout(step,15);
+    };
+    setTimeout(step,400);
+  }
+}
+
+// How often mornings landed inside the range.
+function coachProjStats(all,upTo,days){
+  const proj=coachProjLoad();let n=0,hit=0;
+  for(let k=1;k<=(days||30);k++){
+    const D=cAddDays(upTo,-k);const p=proj[D];if(!p)continue;
+    const nx=all[cAddDays(D,1)];const w=nx?cNum(nx.weightAM):NaN;if(!(w>0))continue;
+    n++;if(w>=p.lo-0.05&&w<=p.hi+0.05)hit++;
+  }
+  return{n,hit};
+}
+function coachProjCompare(p,w){
+  if(w<p.lo-0.05)return{k:'below',d:p.lo-w};
+  if(w>p.hi+0.05)return{k:'above',d:w-p.hi};
+  return{k:'in',d:0};
 }

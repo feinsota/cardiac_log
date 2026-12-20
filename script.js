@@ -569,6 +569,7 @@ function loadDay(dateKey){
   updateProgressTab();
   applyLockedDayUI(dateKey, saved);
   setTimeout(()=>coachFetchWeather(),300); // today only; no-op until you turn weather on
+  setTimeout(()=>{try{coachFreezeProjections();renderCoach();}catch(e){console.warn(e);}},150); // lock in finished days' projections
 }
 
 // Stamp the weigh-in time the first time today's weight is typed (today only,
@@ -633,6 +634,8 @@ function autosave(){
   if(saveTimer)clearTimeout(saveTimer);
   saveTimer=setTimeout(()=>{
     saveDay(currentDate,collectState());
+    // today's weigh-in locks yesterday's projection right away
+    if(currentDate===todayStr()&&parseFloat(document.getElementById('weightAM')?.value)>0){try{coachFreezeProjections();}catch(e){}}
     drawWeightChart();updateProgressTab();
     const t=new Date().toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
     setSaveStatus('saved',`Auto-saved at ${t}`);
@@ -1575,11 +1578,11 @@ function updateProgressTab(){
   // tomorrow's forecast: shared with the coach card (coach.js) so both show the same number
   const fc=coachForecast(all,currentDate);
   if(fc){
-    document.getElementById('predWeight').textContent=fc.predicted.toFixed(1)+' lb';
+    document.getElementById('predWeight').textContent=`${fc.lo.toFixed(1)}–${fc.hi.toFixed(1)}`;
     document.getElementById('predTrend').textContent=(fc.trend7>=0?'+':'')+fc.trend7.toFixed(1)+' lb';
     document.getElementById('predTrend').style.color=fc.trend7<0?'var(--accent)':fc.trend7>1?'var(--alert)':'var(--text)';
     const baseText=fc.personal
-      ?`Personal forecast from your last ${fc.n} mornings: ${fc.delta>=0?'+':''}${fc.delta.toFixed(1)} lb from ${fc.baseDate===currentDate?'today':'your last weight'}, usually within ${fc.range.toFixed(1)} lb.`
+      ?`Personal projection from your last ${fc.n} mornings: most likely ${fc.predicted.toFixed(1)} lb (${fc.delta>=0?'+':''}${fc.delta.toFixed(1)} from ${fc.baseDate===currentDate?'today':'your last weight'}). The range is how far off it has been on days it never saw, widened for anything not logged.`
       :`7-day trend: ${fc.slope>=0?'+':''}${fc.slope.toFixed(2)} lb/day. Predicted ${fc.delta>=0?'+':''}${fc.delta.toFixed(1)} lb. General estimate until about 40 days of history.`;
     const modText=fc.factors.length>0?' Factors: '+fc.factors.map(x=>x.text).join('; '):fc.slope<0?' Downward trajectory, diuresis effective.':Math.abs(fc.slope)<0.1?' Weight stable.':' Upward trajectory, monitor volume.';
     document.getElementById('predRationale').textContent=baseText+modText;
@@ -1816,7 +1819,7 @@ ${profileLines(PROFILE.patientBlock||PROFILE.headline,'  ').join('\n')||'  (add 
 ───────────────────────────────────────────────────
 WEIGHT
 
-  Today (AM):       ${weightAM} lb${document.getElementById('weightTime')?.value?'  (weighed '+document.getElementById('weightTime').value+')':''}
+  Today (AM):       ${weightAM} lb${(()=>{const yp=coachProjLoad()[cAddDays(currentDate,-1)];const w=parseFloat(weightAM);if(!yp)return '';const c=Number.isFinite(w)?coachProjCompare(yp,w):null;return `\n  Last night's projection: ${yp.lo.toFixed(1)}–${yp.hi.toFixed(1)} lb${c?` (${c.k==='in'?'in range':cLb(c.d)+' lb '+c.k})`:''}`;})()}${document.getElementById('weightTime')?.value?'  (weighed '+document.getElementById('weightTime').value+')':''}
   Yesterday:        ${weightPrior} lb
   24-hr delta:      ${delta}
   Dry weight target: ${dryRangeText()}
