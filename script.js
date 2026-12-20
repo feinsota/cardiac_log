@@ -497,7 +497,7 @@ function restoreState(raw){
     const id=++mealCounter;mealSections.push({id,foods:[]});
     const container=document.getElementById('mealSections');
     const sec=document.createElement('div');sec.className='meal-section';sec.id='meal-'+id;
-    sec.innerHTML=`${buildMealHeaderHTML(id,m.name||'Meal')}<div id="meal-foods-${id}"></div><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><hr class="meal-divider">`;
+    sec.innerHTML=`${buildMealHeaderHTML(id,m.name||'Meal')}<div id="meal-foods-${id}"></div><div class="meal-add-row"><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><button class="add-btn fl-open" onclick="openFoodLib(${id})">📚 Library</button></div><hr class="meal-divider">`;
     container.appendChild(sec);
     document.getElementById('meal-time-'+id).value=m.time||'';
     (m.foods||[]).forEach(f=>{
@@ -1395,7 +1395,7 @@ function addMealSection(){
   const container=document.getElementById('mealSections');
   const sec=document.createElement('div');sec.className='meal-section';sec.id='meal-'+id;
   const mealName=MEAL_NAMES[(id-1)%MEAL_NAMES.length];
-  sec.innerHTML=`${buildMealHeaderHTML(id,mealName)}<div id="meal-foods-${id}"></div><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><hr class="meal-divider">`;
+  sec.innerHTML=`${buildMealHeaderHTML(id,mealName)}<div id="meal-foods-${id}"></div><div class="meal-add-row"><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><button class="add-btn fl-open" onclick="openFoodLib(${id})">📚 Library</button></div><hr class="meal-divider">`;
   container.appendChild(sec);
 }
 function removeMeal(id){document.getElementById('meal-'+id)?.remove();mealSections=mealSections.filter(m=>m.id!==id);updateNutritionTotals();autosave();}
