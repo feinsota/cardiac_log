@@ -363,6 +363,7 @@ function collectState(){
     dose:document.getElementById('diu-dose-'+id)?.value||''
   }));
   const fluids=fluidEntries.map(id=>({
+    time:document.getElementById('fl-time-'+id)?.value||'',
     oz:document.getElementById('fl-oz-'+id)?.value||'',
     name:document.getElementById('fl-name-'+id)?.value||'',
     nutrition:fluidNutrition[id]||null
@@ -450,6 +451,7 @@ function restoreState(raw){
     const div=document.createElement('div');div.className='fluid-entry';div.id='fl-'+id;
     div.innerHTML=buildFluidHTML(id);
     list.appendChild(div);
+    document.getElementById('fl-time-'+id).value=f.time||'';
     document.getElementById('fl-oz-'+id).value=f.oz||'';
     document.getElementById('fl-name-'+id).value=f.name||'';
     if(f.nutrition){
@@ -895,7 +897,7 @@ function checkLabFlags(){
 // FLUID / I/O
 // ════════════════════════════════════════════════════════════════════════
 function buildFluidHTML(id){
-  return `<div class="fl-row1"><input type="number" placeholder="oz" min="0" step="0.5" id="fl-oz-${id}" oninput="updateBalance();updateNutritionTotals();renderDrinkNutritionSummary();updateCompletion();autosave()" style="width:60px;"><input class="fl-name" placeholder="Drink name" id="fl-name-${id}" oninput="autosave()"></div><button onclick="lookupFluidNutrition(${id})" style="background:var(--primary-light);border:1px solid var(--primary);border-radius:var(--radius-sm);color:var(--primary);padding:5px 10px;font-size:12px;cursor:pointer;white-space:nowrap;flex-shrink:0;font-family:'Inter',sans-serif;" id="fl-lookup-${id}">Look up</button><span class="fl-badge" id="fl-badge-${id}">no data</span><button class="remove-btn" onclick="removeFluid(${id})">×</button>`;
+  return `<div class="fl-row1"><input type="time" class="fl-time" id="fl-time-${id}" aria-label="Time" onchange="autosave()"><input type="number" placeholder="oz" min="0" step="0.5" id="fl-oz-${id}" oninput="stampFluidTime(${id});updateBalance();updateNutritionTotals();renderDrinkNutritionSummary();updateCompletion();autosave()" style="width:60px;"><input class="fl-name" placeholder="Drink name" id="fl-name-${id}" oninput="autosave()"></div><button onclick="lookupFluidNutrition(${id})" style="background:var(--primary-light);border:1px solid var(--primary);border-radius:var(--radius-sm);color:var(--primary);padding:5px 10px;font-size:12px;cursor:pointer;white-space:nowrap;flex-shrink:0;font-family:'Inter',sans-serif;" id="fl-lookup-${id}">Look up</button><span class="fl-badge" id="fl-badge-${id}">no data</span><button class="remove-btn" onclick="removeFluid(${id})">×</button>`;
 }
 function addFluid(){
   const id=++fluidCounter;fluidEntries.push(id);
@@ -903,6 +905,15 @@ function addFluid(){
   const div=document.createElement('div');div.className='fluid-entry';div.id='fl-'+id;
   div.innerHTML=buildFluidHTML(id);
   list.appendChild(div);
+}
+// Fills the drink's time with the current clock time the first time ounces are
+// typed. Only on today's page, so a past day never gets today's time by mistake.
+// Never overwrites a time that's already there (yours or saved).
+function stampFluidTime(id){
+  const t=document.getElementById('fl-time-'+id);
+  if(!t||t.value)return;
+  if(currentDate!==todayStr())return;
+  t.value=nowTime();
 }
 function removeFluid(id){
   document.getElementById('fl-'+id)?.remove();
@@ -1784,6 +1795,13 @@ function generateReport(){
   let delta='—';if(weightAM!=='—'&&weightPrior!=='—'){const d=parseFloat(weightAM)-parseFloat(weightPrior);delta=(d>=0?'+':'')+d.toFixed(1)+' lb';}
   let totalOz=0;fluidEntries.forEach(id=>{totalOz+=parseFloat(document.getElementById('fl-oz-'+id)?.value||0)||0;});
   const intakeMl=ozToMl(totalOz);let totalOutMl=0;
+  const intakeLines=fluidEntries.map(id=>({
+    time:document.getElementById('fl-time-'+id)?.value||'',
+    oz:parseFloat(document.getElementById('fl-oz-'+id)?.value||0)||0,
+    name:(document.getElementById('fl-name-'+id)?.value||'').trim()
+  })).filter(f=>f.oz>0)
+    .sort((a,b)=>a.time&&b.time?a.time.localeCompare(b.time):a.time?-1:b.time?1:0)
+    .map(f=>`    ${f.time||'  —  '}    ${f.oz} oz${f.name?'  '+f.name:''}  (${ozToMl(f.oz)} mL)`);
   const voidLines=outputEntries.map(id=>{const time=document.getElementById('out-time-'+id)?.value||'—';const sel=document.getElementById('out-vol-'+id);const ml=getVoidMl(id);totalOutMl+=ml;const label=sel?.options[sel.selectedIndex]?.text||'—';return `    ${time}    ${label}  (~${ml} mL)`;});
   const bmLines=bmEntries.map(id=>`    ${document.getElementById('bm-time-'+id)?.value||'—'}`);
   const net=intakeMl-totalOutMl;const netStr=(net>=0?'+':'')+net+' mL';
@@ -1844,7 +1862,7 @@ ${diuLines.length?diuLines.join('\n'):'  None recorded'}${noDiureticsToday?'\n  
 INTAKE / OUTPUT
 
   Oral intake:   ${Math.round(totalOz)} fl oz  (${intakeMl} mL)
-
+${intakeLines.length?intakeLines.join('\n')+'\n':''}
   Urine output:
 ${voidLines.length?voidLines.join('\n'):'    None recorded'}
   Total UO:      ~${totalOutMl} mL (estimated by description)

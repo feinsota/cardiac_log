@@ -626,7 +626,7 @@ canvas#weightChart { width: 100%; display: block; }
   margin-bottom: 6px;
   flex-wrap: wrap;
 }
-.fluid-entry .fl-row1 { display: flex; gap: 5px; align-items: center; flex: 1; min-width: 180px; }
+.fluid-entry .fl-row1 { display: flex; gap: 5px; align-items: center; flex: 1; min-width: 260px; }
 .fluid-entry input[type="number"] {
   width: 60px;
   background: var(--surface);
@@ -637,6 +637,17 @@ canvas#weightChart { width: 100%; display: block; }
   color: var(--text);
   outline: none;
   font-family: 'JetBrains Mono', monospace;
+}
+.fluid-entry .fl-time {
+  width: 100px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 5px 6px;
+  font-size: 14px;
+  color: var(--text);
+  outline: none;
+  font-family: 'Inter', sans-serif;
 }
 .fluid-entry .fl-name {
   flex: 1;
