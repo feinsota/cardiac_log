@@ -45,11 +45,12 @@ function coachShortName(name){const s=String(name||'').trim().replace(/\s+/g,' '
 
 // ── one day, boiled down to the numbers the coach uses ──
 function coachDaySummary(day){
-  const out={loopEq:0,metol:false,appetite:NaN,amKcal:0,midKcal:0,pmKcal:0,timedKcal:0,weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
+  const out={checkin:{},loopEq:0,metol:false,appetite:NaN,amKcal:0,midKcal:0,pmKcal:0,timedKcal:0,weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
     steps:0,diuTaken:false,diuKnown:false,diuMin:null,liqCarb:0,late:false,lateKnown:false,lateMin:null,
     eveOz:0,timedFluids:false,foods:[],foodsMissingNa:0,weightPrior:NaN};
   if(!day||typeof day!=='object')return out;
   const w=cNum(day.weightAM);if(w>=50&&w<=700)out.w=w;
+  out.checkin=day.checkin&&typeof day.checkin==='object'?day.checkin:{};
   out.weighMin=cMin(day.weightTime);
   const ap=parseInt(day.appetite,10);if(ap>=1&&ap<=5)out.appetite=ap;
   const wp=cNum(day.weightPrior);if(wp>=50&&wp<=700)out.weightPrior=wp;
@@ -84,6 +85,11 @@ function coachDaySummary(day){
     const t=cMin(f.time);
     if(t!==null&&oz>0){out.timedFluids=true;if(t>=18*60)out.eveOz+=oz;}
     if(t!==null&&n&&cPos(n.kcal)){const per=t<11*60?'am':t<15*60?'mid':'pm';out[per+'Kcal']+=cPos(n.kcal);out.timedKcal+=cPos(n.kcal);}
+  });
+  // liquid foods (soup, smoothies, shakes...) count as fluid too; see liquids.js
+  if(typeof liquidDayFoods==='function')liquidDayFoods(day).forEach(f=>{
+    out.inOz+=f.oz;const t=cMin(f.time);
+    if(t!==null){out.timedFluids=true;if(t>=18*60)out.eveOz+=f.oz;}
   });
   out.inLogged=out.inOz>0;
   const outs=Array.isArray(day.outputs)?day.outputs:[];
@@ -435,6 +441,7 @@ function coachTips(all,dateKey,now){
     }
     // appetite + meal timing
     const team=coachTeam();
+    coachCheckinTips(s,L.sums[cAddDays(dateKey,-1)]||coachDaySummary(all[cAddDays(dateKey,-1)]),add,team,nowMin,true);
     const A=P.appetite;
     if(Number.isFinite(s.appetite)&&s.appetite<=2){
       const often=A&&A.n7>=4&&A.low7+1>=4?` That makes ${A.low7+1} of your last ${A.n7+1} mornings with low appetite. Changes in appetite are worth mentioning to ${cEsc(team)}.`:'';
@@ -521,6 +528,7 @@ function coachTips(all,dateKey,now){
       add(1,nx.w-s.w>=0.5?'warn':nx.w-s.w<=-0.3?'good':'info','⚖️',`Next morning: <b>${nx.w.toFixed(1)} lb</b> (${cLb(nx.w-s.w,true)}).`);
     else if(dP)add(1,'info','🌙',`Projected for the next morning: <b>${dP.lo.toFixed(1)} to ${dP.hi.toFixed(1)} lb</b> (most likely ${dP.mid.toFixed(1)}).<ul class="coach-notes">${(dP.notes||[]).slice(0,4).map(n=>`<li>${cEsc(n)}</li>`).join('')}</ul>`);
     if(s.naLogged)add(2,s.na>COACH_NA_TARGET?'warn':'good','🧂',`Sodium: <b>${cMg(s.na)}</b> (${s.na>COACH_NA_TARGET?'over':'within'} your ${cMg(COACH_NA_TARGET)} target).`);
+    coachCheckinTips(s,L.sums[cAddDays(dateKey,-1)],add,coachTeam(),0,false);
     if(s.kcal>0)add(3,'info','🍗',`Protein ${Math.round(s.prot)} g, carbs ${Math.round(s.carb)} g, ${Math.round(s.kcal).toLocaleString('en-US')} kcal.`);
     const apl={1:'none',2:'low',3:'normal',4:'hungry',5:'very hungry'}[s.appetite];
     if(apl||s.timedKcal>0){
@@ -582,8 +590,8 @@ function renderCoach(){
     :`Learning on this phone (${L.n} of ${COACH_MIN_PAIRS} mornings needed for personal forecasts). Estimates only. Your care team's instructions come first.`;
 }
 // keep time-of-day tips fresh while the app sits open
-setInterval(()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();if(typeof updateCompletion==='function')updateCompletion();}},5*60*1000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){try{coachFreezeProjections();}catch(e){}renderCoach();coachFetchWeather();if(typeof updateCompletion==='function')updateCompletion();}});
+setInterval(()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();if(typeof updateCompletion==='function')updateCompletion();if(typeof renderCheckins==='function')renderCheckins();}},5*60*1000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){try{coachFreezeProjections();}catch(e){}renderCoach();coachFetchWeather();if(typeof updateCompletion==='function')updateCompletion();if(typeof renderCheckins==='function')renderCheckins();}});
 
 // ════════════════════════════════════════════════════════════════════════
 // APPLE HEALTH + WEATHER IMPORT
@@ -923,6 +931,12 @@ function coachHFNotes(all,dateKey,f,L){
   // heat
   const h=s.health;const hi=h&&Number.isFinite(h.tempHi)?h.tempHi:NaN;
   if(hi>=85)add(5.5,`It was hot (${Math.round(hi)}°F). Sweat losses can lower tomorrow's number a little. That kind of drop isn't the same as clearing retained fluid.`);
+  // evening check-in
+  const g=coachCheckinSignals(s,prev);
+  const cg=g.cong.filter(x=>!x.startsWith('weight up')&&!x.startsWith('needing to prop'));
+  if(g.breath>=3||cg.length>=2)add(0.3,`Tonight's check-in (${[...(g.breath>=3?[CHECKIN_Q.evBreath.opts[g.breath-1].toLowerCase()]:[]),...cg].join(', ')}) leans toward fluid build up. The numbers above can't see symptoms, so take tomorrow's weight seriously.`);
+  else if(g.legsEveningOnly)add(6.5,'Legs were a little more swollen tonight than this morning. That usually settles overnight with your feet up.');
+  if(g.dizzy>=2)add(2,'Lightheadedness today along with the projected drop is worth mentioning to your care team if it continues.');
   // consistency
   if(P.weighUsual!==undefined)add(7,`For the fairest comparison, weigh around ${cClock(P.weighUsual)}, after the bathroom and before eating or drinking.`);
   else add(7,'For the fairest comparison, weigh at your usual time, after the bathroom and before eating or drinking.');
@@ -981,4 +995,50 @@ function coachProjCompare(p,w){
   if(w<p.lo-0.05)return{k:'below',d:p.lo-w};
   if(w>p.hi+0.05)return{k:'above',d:w-p.hi};
   return{k:'in',d:0};
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// CHECK-IN REASONING. Reads the evening answers against the morning ones
+// the way a cardiac unit would: orthopnea first, then a congestion picture
+// (belly, legs, early fullness, weight), then lightheadedness.
+// ════════════════════════════════════════════════════════════════════════
+function coachCheckinSignals(s,prevS){
+  const c=s.checkin||{};const v=k=>checkinVal(c,k);
+  const out={any:CHECKIN_EV.some(k=>c[k]),breath:v('evBreath'),dizzy:v('evDizzy'),feel:v('evFeel'),energy:v('evEnergy'),cong:[]};
+  const bE=v('evBelly'),bA=v('amBelly'),lE=v('evLegs'),lA=v('amLegs');
+  if(bE>=3||(bA&&bE>bA))out.cong.push(bE>=4?'belly tight or swollen':'belly more bloated'+(bA&&bE>bA?' than this morning':''));
+  if(lE>=3||(lA&&lE>=lA+2))out.cong.push('more leg and ankle swelling'+(lA?' than this morning':''));
+  if(v('evFull')===2)out.cong.push('getting full quickly');
+  if(Number.isFinite(s.w)&&prevS&&Number.isFinite(prevS.w)&&s.w-prevS.w>=1)out.cong.push(`weight up ${cLb(s.w-prevS.w)} lb since yesterday`);
+  if(out.breath>=3)out.cong.push('needing to prop up to breathe');
+  out.legsEveningOnly=lE&&lA&&lE===lA+1&&!(bE>bA);
+  out.bellyOnly=bE&&bA&&bE>bA&&bE<3&&!(lE>lA);
+  out.full=v('evFull')===2;
+  return out;
+}
+function coachCheckinTips(s,prevS,add,team,nowMin,isToday){
+  const g=coachCheckinSignals(s,prevS);
+  if(!g.any){
+    if(isToday&&nowMin>=20*60)add(6.2,'info','🌙','Optional evening check-in is open on the Vitals tab. It takes about 20 seconds and helps compare tonight with this morning.');
+    return;
+  }
+  if(g.breath===4)add(0,'alert','🫁',`Not being able to lie flat to breathe can mean fluid is building up around the lungs. Contact ${cEsc(team)} tonight, using the after hours line if it's late. Call 911 if you're struggling to breathe, have chest pain or feel faint.`);
+  else if(g.breath===3)add(0.3,'alert','🫁',`Needing extra pillows to breathe is a classic early sign of fluid build up. Let ${cEsc(team)} know, especially if your weight is up tomorrow. If breathing gets worse or you can't lie flat, call them tonight. For severe shortness of breath or chest pain, call 911.`);
+  else if(g.breath===2)add(2,'info','🫁',`A little harder to breathe lying flat. Notice how many pillows you use tonight. If it's more than usual or it keeps up, tell ${cEsc(team)}.`);
+  const cong=g.cong.filter(x=>!x.startsWith('needing to prop'));
+  if(cong.length>=2)add(0.5,'warn','💧',`Several signs point the same way tonight: ${cong.join(', ')}. Together they can mean fluid is building up. Watch tomorrow's weight closely, and contact ${cEsc(team)} if it reaches your call threshold or your breathing changes.`);
+  else if(g.legsEveningOnly)add(3,'info','🦵','Ankles often swell more by evening after time sitting or standing, then go down overnight. Putting your feet up for a while tonight can help. Swelling that is still there in the morning, keeps growing day to day, or comes with weight gain is the kind to report.');
+  else if(g.bellyOnly)add(3.2,'info','🫃',`Some bloating after meals is normal. A belly that feels tight, makes you full fast, or keeps growing over several days can be fluid and is worth mentioning to ${cEsc(team)}.`);
+  else if(g.full&&cong.length<2)add(3.4,'info','🍽️',`Feeling full quickly can happen when fluid backs up around the gut in heart failure. Smaller, more frequent meals help. If it's new, or it comes with belly swelling or weight gain, tell ${cEsc(team)}.`);
+  if(g.dizzy>=2){
+    const ctx=[];
+    if(s.health&&s.health.tempHi>=85)ctx.push('a hot day');
+    if(s.outLogged&&s.inLogged&&s.outMl-s.inOz*29.5735>500)ctx.push('more output than intake today');
+    if(s.diuTaken)ctx.push('your diuretic');
+    if(s.kcal>0&&s.kcal<800)ctx.push('eating lightly');
+    add(g.dizzy===3?1:2.2,g.dizzy===3?'warn':'info','💫',`Lightheadedness can come from blood pressure running low or more fluid coming off than usual${ctx.length?` (today had ${ctx.join(', ')})`:''}. Stand up slowly and sit down if you feel faint. Let ${cEsc(team)} know${g.dizzy===3?' soon':''}, and call 911 if you faint or have chest pain.`);
+  }
+  if(g.feel>=3||g.energy===3)add(2.5,'info','📝',`Feeling ${g.energy===3?'exhausted':'worse than usual'} tonight is worth noting. New or worsening fatigue, especially with weight gain or breathing changes, is something to tell ${cEsc(team)} about.`);
+  if(g.breath===1&&cong.length===0&&!(g.dizzy>=2)&&!(g.feel>=3)&&g.energy!==3)
+    add(5,'good','🌙','Evening check-in looks steady: breathing fine lying flat, and no build up signs compared with this morning.');
 }

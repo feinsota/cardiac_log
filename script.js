@@ -396,7 +396,8 @@ function collectState(){
       vita:document.getElementById('food-vita-'+fid)?.value||'',
       vitb12:document.getElementById('food-vitb12-'+fid)?.value||'',
       iron:document.getElementById('food-iron-'+fid)?.value||'',
-      folate:document.getElementById('food-folate-'+fid)?.value||''
+      folate:document.getElementById('food-folate-'+fid)?.value||'',
+      ...((m=>m&&m!=='auto'?{fluidMode:m,fluidOz:document.getElementById('food-fluidoz-'+fid)?.value||''}:{})(document.getElementById('food-fluidmode-'+fid)?.value))
     }))
   }));
   const symptoms=Array.from(document.querySelectorAll('#symptomChecks input:checked')).map(el=>el.parentElement.textContent.trim());
@@ -420,7 +421,8 @@ function collectState(){
     symptoms,notes:document.getElementById('notesField').value||'',
     diuretics,noDiureticsToday,fluids,outputs,bms,meals,exercise,labs,
     ...(healthData?{health:healthData}:{}),
-    ...(Object.keys(dayChecks).length?{checks:{...dayChecks}}:{})
+    ...(Object.keys(dayChecks).length?{checks:{...dayChecks}}:{}),
+    ...(Object.keys(dayCheckin).length?{checkin:{...dayCheckin}}:{})
   };
 }
 
@@ -441,6 +443,7 @@ function restoreState(raw){
   noDiureticsToday=state.noDiureticsToday||false;
   healthData=state.health&&typeof state.health==='object'?state.health:null;
   dayChecks=state.checks&&typeof state.checks==='object'?{...state.checks}:{};
+  dayCheckin=state.checkin&&typeof state.checkin==='object'?{...state.checkin}:{};renderCheckins();
   updateNoDiuBtn();
   (state.diuretics||[]).forEach(d=>addDiuretic(d.drug||'',d.dose||'',d.time||''));
   (state.exercise||[]).forEach(e=>addExercise(e.type||'',e.duration||'',e.intensity||'Moderate',e.steps||''));
@@ -519,6 +522,8 @@ function restoreState(raw){
       if(f.vitb12)setFoodField(fid,'vitb12',f.vitb12);
       if(f.iron)setFoodField(fid,'iron',f.iron);
       if(f.folate)setFoodField(fid,'folate',f.folate);
+      if(f.fluidMode){document.getElementById('food-fluidmode-'+fid).value=f.fluidMode;document.getElementById('food-fluidoz-'+fid).value=f.fluidOz||'';}
+      updateFoodFluid(fid);
       if(f.kcal||f.sod){document.getElementById('food-result-'+fid)?.classList.add('show');}
       if(f.carb||f.prot||f.fat||f.sugar||f.potassium){document.getElementById('food-macros-'+fid)?.classList.add('show');}
     });
@@ -534,7 +539,7 @@ function setFoodField(fid,field,val){
 function clearForm(){
   fluidEntries=[];outputEntries=[];bmEntries=[];diureticEntries=[];mealSections=[];exerciseEntries=[];
   mealCounter=0;fluidCounter=0;outputCounter=0;diureticCounter=0;foodCounter=0;exerciseCounter=0;
-  fluidNutrition={};noDiureticsToday=false;healthData=null;dayChecks={};
+  fluidNutrition={};noDiureticsToday=false;healthData=null;dayChecks={};dayCheckin={};renderCheckins();
   const cca=document.getElementById('ccAction');if(cca){cca.style.display='none';cca.dataset.key='';}
   ['diureticLog','fluidList','outputLog','bmList','mealSections','exerciseLog'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.innerHTML='';
@@ -648,6 +653,7 @@ function autosave(){
 function getCompletionStatus(){
   let totalOz=0;
   fluidEntries.forEach(id=>{totalOz+=parseFloat(document.getElementById('fl-oz-'+id)?.value||0)||0;});
+  totalOz+=liquidCurrentFoods().reduce((a,f)=>a+f.oz,0);
   const w=document.getElementById('weightAM')?.value;
   return {
     weight:!!(w&&parseFloat(w)>0),
@@ -963,6 +969,9 @@ function ozToMl(oz){return Math.round(oz*29.5735);}
 function updateBalance(){
   let totalOz=0;
   fluidEntries.forEach(id=>{totalOz+=parseFloat(document.getElementById('fl-oz-'+id)?.value||0)||0;});
+  const foodFl=liquidCurrentFoods();const foodOz=foodFl.reduce((a,f)=>a+f.oz,0);
+  renderFoodFluids(foodFl);
+  totalOz+=foodOz;
   const intakeMl=ozToMl(totalOz);
   let totalOutMl=0;
   outputEntries.forEach(id=>{totalOutMl+=getVoidMl(id);});
@@ -974,8 +983,8 @@ function updateBalance(){
   netEl.className='bc-val '+(net<=0?'bc-negative':'bc-positive');
   updateCarryover(net);
   const totEl=document.getElementById('intakeTotal');
-  if(fluidEntries.length>0){
-    totEl.innerHTML=`<span>Total: <strong>${Math.round(totalOz)} oz / ${intakeMl} mL</strong></span>`;
+  if(fluidEntries.length>0||foodOz>0){
+    totEl.innerHTML=`<span>Total: <strong>${Math.round(totalOz)} oz / ${intakeMl} mL</strong>${foodOz>0?` (incl. ${Math.round(foodOz)} oz from food)`:''}</span>`;
     totEl.style.display='';
   } else totEl.style.display='none';
 }
@@ -994,10 +1003,10 @@ function savedDayNet(day){
   if(!day||typeof day!=='object')return null;
   const fluids=Array.isArray(day.fluids)?day.fluids:[];
   const outputs=Array.isArray(day.outputs)?day.outputs:[];
-  const hasIn=fluids.some(f=>safeNum(f&&f.oz)>0);
+  const hasIn=fluids.some(f=>safeNum(f&&f.oz)>0)||liquidDayOz(day)>0;
   const hasOut=outputs.some(o=>safeNum(o&&o.vol)>0);
   if(!hasIn&&!hasOut)return null;
-  const inMl=ozToMl(fluids.reduce((s,f)=>s+safeNum(f&&f.oz),0));
+  const inMl=ozToMl(dayTotalFluidOz(day));
   const outMl=outputs.reduce((s,o)=>s+Math.round(safeNum(o&&o.vol)),0);
   return{net:inMl-outMl,hasIn,hasOut};
 }
@@ -1069,7 +1078,7 @@ function removeBM(id){document.getElementById('bm-'+id)?.remove();bmEntries=bmEn
 function buildAIFoodHTML(fid,prefillName=''){
   return `
   <div class="aife-top">
-    <textarea class="aife-desc" id="food-name-${fid}" placeholder="Describe food/portion/restaurant — e.g. 'By Antidote scallion pancake 2 pieces' or 'half a Sprite 7.5oz can'" oninput="autosave()">${prefillName}</textarea>
+    <textarea class="aife-desc" id="food-name-${fid}" placeholder="Describe food/portion/restaurant — e.g. 'By Antidote scallion pancake 2 pieces' or 'half a Sprite 7.5oz can'" oninput="updateFoodFluid(${fid});updateBalance();autosave()">${prefillName}</textarea>
     <div class="aife-actions">
       <label class="aife-photo-btn" title="Upload nutrition label or plate photo" for="food-photo-${fid}">📷</label>
       <input type="file" accept="image/*" class="aife-photo-input" id="food-photo-${fid}" onchange="handleFoodPhoto(${fid},this)">
@@ -1080,6 +1089,8 @@ function buildAIFoodHTML(fid,prefillName=''){
       <button class="remove-btn" onclick="removeFoodByFid(${fid})" style="font-size:19px;">×</button>
     </div>
   </div>
+  <button type="button" class="food-fluid" id="food-fluid-${fid}" style="display:none" onclick="editFoodFluid(${fid})"></button>
+  <input type="hidden" id="food-fluidmode-${fid}" value="auto"><input type="hidden" id="food-fluidoz-${fid}" value="">
   <div class="aife-result" id="food-result-${fid}">
     <div class="aife-conf-row" id="food-conf-row-${fid}">
       <span class="conf-badge conf-med" id="food-conf-${fid}">—</span>
@@ -1506,6 +1517,7 @@ function applyFavoriteToCurrentMeal(fav){
     document.getElementById('food-macros-'+fid)?.classList.add('show');
   }
   document.getElementById('food-result-'+fid).classList.add('show');
+  updateFoodFluid(fid);updateBalance();
   updateNutritionTotals();autosave();
   // switch to nutrition tab
   document.querySelectorAll('.tab-btn').forEach(b=>{if(b.textContent.includes('Food'))b.click();});
@@ -1630,7 +1642,7 @@ function generateClinicalNote(){
   const labK=today.labs?.k,labNa=today.labs?.na,labCr=today.labs?.cr;
   const labBNP=today.labs?.bnp,labTSH=today.labs?.tsh,labFT4=today.labs?.ft4;
   const diuLines=(today.diuretics||[]).map(d=>`${d.drug||d.name||''} ${d.dose||''}mg at ${d.time||'—'}`).filter(Boolean);
-  let totalOz=0;(today.fluids||[]).forEach(f=>totalOz+=parseFloat(f.oz||0)||0);
+  let totalOz=dayTotalFluidOz(today);
   const intakeMl=Math.round(totalOz*29.5735);
   let totalOutMl=0;(today.outputs||[]).forEach(o=>totalOutMl+=parseInt(o.vol||0)||0);
   const netMl=intakeMl-totalOutMl;
@@ -1770,12 +1782,13 @@ function generateReport(){
   const weightPrior=document.getElementById('weightPrior').value||'—';
   let delta='—';if(weightAM!=='—'&&weightPrior!=='—'){const d=parseFloat(weightAM)-parseFloat(weightPrior);delta=(d>=0?'+':'')+d.toFixed(1)+' lb';}
   let totalOz=0;fluidEntries.forEach(id=>{totalOz+=parseFloat(document.getElementById('fl-oz-'+id)?.value||0)||0;});
+  const foodFl=liquidCurrentFoods();totalOz+=foodFl.reduce((a,f)=>a+f.oz,0);
   const intakeMl=ozToMl(totalOz);let totalOutMl=0;
-  const intakeLines=fluidEntries.map(id=>({
+  const intakeLines=[...foodFl.map(f=>({time:f.time,oz:f.oz,name:(f.name.length>30?f.name.slice(0,28)+'…':f.name)+' [food]'})),...fluidEntries.map(id=>({
     time:document.getElementById('fl-time-'+id)?.value||'',
     oz:parseFloat(document.getElementById('fl-oz-'+id)?.value||0)||0,
     name:(document.getElementById('fl-name-'+id)?.value||'').trim()
-  })).filter(f=>f.oz>0)
+  }))].filter(f=>f.oz>0)
     .sort((a,b)=>a.time&&b.time?a.time.localeCompare(b.time):a.time?-1:b.time?1:0)
     .map(f=>`    ${f.time||'  —  '}    ${f.oz} oz${f.name?'  '+f.name:''}  (${ozToMl(f.oz)} mL)`);
   const voidLines=outputEntries.map(id=>{const time=document.getElementById('out-time-'+id)?.value||'—';const sel=document.getElementById('out-vol-'+id);const ml=getVoidMl(id);totalOutMl+=ml;const label=sel?.options[sel.selectedIndex]?.text||'—';return `    ${time}    ${label}  (~${ml} mL)`;});
@@ -1860,7 +1873,7 @@ ${exLines}${healthData?`\n  Apple Health: ${healthData.steps!=null?Math.round(he
 CLINICAL OBSERVATIONS
 
   Appetite (AM):      ${APPETITE_LABELS[document.getElementById('appetite')?.value]||'Not recorded'}
-  Edema:              ${edema}
+${checkinReportLines(dayCheckin).map(l=>l+'\n').join('')}  Edema:              ${edema}
   Functional status:  ${func}
   Symptoms:           ${symptoms.length?symptoms.join(', '):'None reported'}
 
@@ -1950,7 +1963,7 @@ function generate7DaySummary(){
     (r.data.fluids||[]).forEach(f=>{if(f.nutrition){daySod+=f.nutrition.sodium_mg||0;dayKcal+=f.nutrition.kcal||0;}});
     if(daySod>0){totalSod+=daySod;sodDays++;}
     if(dayKcal>0)totalKcal+=dayKcal;
-    let oz=0;(r.data.fluids||[]).forEach(f=>oz+=parseFloat(f.oz||0)||0);
+    let oz=dayTotalFluidOz(r.data);
     let out=0;(r.data.outputs||[]).forEach(o=>out+=parseInt(o.vol||0)||0);
     if(oz>0||out>0){totalIntake+=Math.round(oz*29.5735);totalOut+=out;ioDays++;}
   });

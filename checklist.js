@@ -31,6 +31,10 @@ const CHECK_ITEMS=[
     applies:c=>c.s.foods.length>0,due:()=>END_OF_DAY,done:c=>c.s.foodsMissingNa===0},
   {key:'symptoms',label:'Symptoms check',def:'req',tab:'vitals',el:'symptomChecks',na:'No symptoms today',
     due:()=>END_OF_DAY,done:c=>(c.raw.symptoms||[]).length>0},
+  {key:'ambody',label:'Morning belly and legs',def:'opt',tab:'vitals',el:'amCheckin',na:null,
+    due:()=>12*60,done:c=>!!(c.raw.checkin&&c.raw.checkin.amBelly&&c.raw.checkin.amLegs)},
+  {key:'evening',label:'Evening check-in',def:'opt',tab:'vitals',el:'eveningCheckin',na:null,
+    due:()=>END_OF_DAY,done:c=>!!(c.raw.checkin&&CHECKIN_EV.some(k=>c.raw.checkin[k]))},
   {key:'edema',label:'Edema',def:'opt',tab:'vitals',el:'edema',na:null,
     due:()=>END_OF_DAY,done:c=>String(c.raw.edema||'').trim()!==''},
   {key:'activity',label:'Activity',def:'opt',tab:'vitals',el:'exerciseLog',na:'Rest day',
@@ -62,7 +66,7 @@ function checkPatterns(){
 // Evaluate every item for the day on screen.
 function checklistEval(now){
   now=now||new Date();
-  const raw=collectState();raw.checks=dayChecks;
+  const raw=collectState();raw.checks=dayChecks;raw.checkin=dayCheckin;
   const s=coachDaySummary(raw);
   const c={raw,s};
   const P=checkPatterns();
