@@ -422,7 +422,8 @@ function collectState(){
     diuretics,noDiureticsToday,fluids,outputs,bms,meals,exercise,labs,
     ...(healthData?{health:healthData}:{}),
     ...(Object.keys(dayChecks).length?{checks:{...dayChecks}}:{}),
-    ...(Object.keys(dayCheckin).length?{checkin:{...dayCheckin}}:{})
+    ...(Object.keys(dayCheckin).length?{checkin:{...dayCheckin}}:{}),
+    ...(typeof dayMood!=='undefined'&&Object.keys(dayMood).length?{mood:JSON.parse(JSON.stringify(dayMood))}:{})
   };
 }
 
@@ -444,6 +445,7 @@ function restoreState(raw){
   healthData=state.health&&typeof state.health==='object'?state.health:null;
   dayChecks=state.checks&&typeof state.checks==='object'?{...state.checks}:{};
   dayCheckin=state.checkin&&typeof state.checkin==='object'?{...state.checkin}:{};renderCheckins();
+  dayMood=state.mood&&typeof state.mood==='object'?JSON.parse(JSON.stringify(state.mood)):{};moodSlot=null;renderMood();
   updateNoDiuBtn();
   (state.diuretics||[]).forEach(d=>addDiuretic(d.drug||'',d.dose||'',d.time||''));
   (state.exercise||[]).forEach(e=>addExercise(e.type||'',e.duration||'',e.intensity||'Moderate',e.steps||''));
@@ -539,7 +541,7 @@ function setFoodField(fid,field,val){
 function clearForm(){
   fluidEntries=[];outputEntries=[];bmEntries=[];diureticEntries=[];mealSections=[];exerciseEntries=[];
   mealCounter=0;fluidCounter=0;outputCounter=0;diureticCounter=0;foodCounter=0;exerciseCounter=0;
-  fluidNutrition={};noDiureticsToday=false;healthData=null;dayChecks={};dayCheckin={};renderCheckins();
+  fluidNutrition={};noDiureticsToday=false;healthData=null;dayChecks={};dayCheckin={};renderCheckins();dayMood={};moodSlot=null;renderMood();
   const cca=document.getElementById('ccAction');if(cca){cca.style.display='none';cca.dataset.key='';}
   ['diureticLog','fluidList','outputLog','bmList','mealSections','exerciseLog'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.innerHTML='';
