@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261220p">
+<link rel="stylesheet" href="style.css?v=20261220q">
 </head>
 <body>
 
@@ -281,6 +281,11 @@
       <div class="avoid-help">Coaching tips that suggest any of these are skipped. Each one covers the foods made from it: beef covers burgers and steak, pork covers ham and sausage, shellfish covers shrimp and crab, chickpeas cover hummus. Bananas never block banana peppers, and “eggs on their own” still allows eggs inside dishes like fried rice.</div>
       <button type="button" class="avoid-save" onclick="saveAvoidFoods()">Save</button>
     </details>
+    <!-- Fill in nutrition for past meals (see backfill.js) -->
+    <details class="section avoid-box" id="bfBox">
+      <summary><span class="section-title-left">🗂️ Fill in past nutrition</span><span class="avoid-sum">last 12 months</span></summary>
+      <div id="bfBody"></div>
+    </details>
     <!-- Saved Favorites -->
     <div class="section">
       <div class="section-title"><span class="section-title-left">Saved Favorites</span></div>
@@ -492,15 +497,17 @@
   </button>
 </div>
 
-<script src="env.js?v=20261220p"></script>
-<script src="tips.js?v=20261220p"></script>
-<script src="coach.js?v=20261220p"></script>
-<script src="liquids.js?v=20261220p"></script>
-<script src="checkins.js?v=20261220p"></script>
-<script src="foodlib.js?v=20261220p"></script>
-<script src="mood.js?v=20261220p"></script>
-<script src="paste.js?v=20261220p"></script>
-<script src="checklist.js?v=20261220p"></script>
-<script src="script.js?v=20261220p"></script>
+<script src="env.js?v=20261220q"></script>
+<script src="tips.js?v=20261220q"></script>
+<script src="coach.js?v=20261220q"></script>
+<script src="liquids.js?v=20261220q"></script>
+<script src="checkins.js?v=20261220q"></script>
+<script src="foodlib.js?v=20261220q"></script>
+<script src="mood.js?v=20261220q"></script>
+<script src="paste.js?v=20261220q"></script>
+<script src="label.js?v=20261220q"></script>
+<script src="backfill.js?v=20261220q"></script>
+<script src="checklist.js?v=20261220q"></script>
+<script src="script.js?v=20261220q"></script>
 </body>
 </html>

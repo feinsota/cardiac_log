@@ -404,7 +404,8 @@ function collectState(){
       vitb12:document.getElementById('food-vitb12-'+fid)?.value||'',
       iron:document.getElementById('food-iron-'+fid)?.value||'',
       folate:document.getElementById('food-folate-'+fid)?.value||'',
-      ...((m=>m&&m!=='auto'?{fluidMode:m,fluidOz:document.getElementById('food-fluidoz-'+fid)?.value||''}:{})(document.getElementById('food-fluidmode-'+fid)?.value))
+      ...((m=>m&&m!=='auto'?{fluidMode:m,fluidOz:document.getElementById('food-fluidoz-'+fid)?.value||''}:{})(document.getElementById('food-fluidmode-'+fid)?.value)),
+      ...((e=>e?{est:e}:{})(document.getElementById('food-'+fid)?.dataset.est))
     }))
   }));
   const symptoms=Array.from(document.querySelectorAll('#symptomChecks input:checked')).map(el=>el.parentElement.textContent.trim());
@@ -533,6 +534,7 @@ function restoreState(raw){
       if(f.folate)setFoodField(fid,'folate',f.folate);
       if(f.fluidMode){document.getElementById('food-fluidmode-'+fid).value=f.fluidMode;document.getElementById('food-fluidoz-'+fid).value=f.fluidOz||'';}
       updateFoodFluid(fid);
+      if(f.est){fdiv.dataset.est=f.est;const cb=document.getElementById('food-conf-'+fid);if(cb){cb.textContent='estimate';cb.className='conf-badge conf-med';}const nb=document.getElementById('food-note-'+fid);if(nb)nb.textContent=String(f.est).replace(/^filled in: /,'Filled in from ');}
       if(f.kcal||f.sod){document.getElementById('food-result-'+fid)?.classList.add('show');}
       if(f.carb||f.prot||f.fat||f.sugar||f.potassium){document.getElementById('food-macros-'+fid)?.classList.add('show');}
     });
@@ -1089,7 +1091,9 @@ function buildAIFoodHTML(fid,prefillName=''){
   <div class="aife-top">
     <textarea class="aife-desc" id="food-name-${fid}" placeholder="Describe food/portion/restaurant, or paste nutrition from ChatGPT and the numbers fill in" onpaste="foodPasteSoon(${fid})" oninput="updateFoodFluid(${fid});updateBalance();autosave()">${prefillName}</textarea>
     <div class="aife-actions">
-      <label class="aife-photo-btn" title="Upload nutrition label or plate photo" for="food-photo-${fid}">📷</label>
+      <label class="aife-photo-btn" title="Read a nutrition label photo (free, on your phone)" for="food-label-${fid}">🏷️</label>
+      <input type="file" accept="image/*" class="aife-photo-input" id="food-label-${fid}" onchange="readNutritionLabel(${fid},this)">
+      <label class="aife-photo-btn" title="Attach a photo for ♥ AI" for="food-photo-${fid}">📷</label>
       <input type="file" accept="image/*" class="aife-photo-input" id="food-photo-${fid}" onchange="handleFoodPhoto(${fid},this)">
       <img class="aife-photo-preview" id="food-photo-prev-${fid}" onclick="clearFoodPhoto(${fid})">
       <button class="ai-lookup-btn barcode-btn" id="food-barcode-btn-${fid}" onclick="startBarcodeScanner(${fid})" title="Scan barcode">📷 Scan</button>
