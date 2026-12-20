@@ -298,20 +298,6 @@ function coachPatterns(L,refDate){
 
 // ── general salt swaps (used when a food you logged matches) ──
 const COACH_CHAINS=["wendy's","wendys","mcdonald's","mcdonalds","burger king","five guys","chick-fil-a","chick fil a","taco bell","subway","panera","chipotle","popeyes","kfc","arby's","arbys","jersey mike's","jersey mikes","dunkin","starbucks","shake shack","wawa","sonic","jack in the box","in-n-out","domino's","dominos","pizza hut","papa john's","olive garden","applebee's","chili's","panda express","white castle","checkers","culver's","raising cane's","qdoba","sweetgreen","cava"];
-const COACH_SWAPS=[
-  {re:/\bfries\b|french fr/i,tip:'ask for the fries unsalted (most places make a fresh batch)'},
-  {re:/\bsoup\b|ramen|\bpho\b|instant noodle|cup noodle|broth/i,tip:'leave about half the broth or pick a low sodium version'},
-  {re:/\bdeli\b|cold cut|\bham\b|salami|pepperoni|bacon|sausage|hot dog|bologna|prosciutto|pastrami|corned beef/i,tip:'swap the cured meat for fresh cooked chicken or turkey'},
-  {re:/pizza/i,tip:'have one less slice and skip cured meat toppings'},
-  {re:/soy sauce|teriyaki|hoisin|fish sauce|\bmiso\b/i,tip:'ask for low sodium soy sauce and use less'},
-  {re:/pickle|\bolives?\b|sauerkraut|kimchi/i,tip:'keep pickled sides to a small portion'},
-  {re:/\bchips\b|pretzel|cracker|popcorn|cheez/i,tip:'try the unsalted or lightly salted version'},
-  {re:/nugget|fried chicken|tenders|crispy chicken/i,tip:'go grilled instead of breaded'},
-  {re:/\bsub\b|sandwich|burger|\bwrap\b|burrito|\btaco/i,tip:'skip cheese or bacon and get sauces on the side'},
-  {re:/ketchup|bbq|barbecue|dressing|gravy|queso|\bsalsa\b/i,tip:'get the sauce on the side and use about half'},
-  {re:/canned|\bcan of\b/i,tip:'look for no salt added, or rinse canned beans and vegetables'},
-  {re:/frozen (dinner|meal|entree)|tv dinner|lean cuisine|hot pocket/i,tip:'compare labels for a lower sodium one'}
-];
 function coachChainOf(name){const n=String(name).toLowerCase();const c=COACH_CHAINS.find(c=>n.includes(c));
   if(!c)return '';const pretty={"wendys":"Wendy's","mcdonalds":"McDonald's","arbys":"Arby's","jersey mikes":"Jersey Mike's","dominos":"Domino's","chick fil a":"Chick-fil-A"};
   return pretty[c]||c.replace(/\b\w/g,m=>m.toUpperCase()).replace(/'S\b/g,"'s");}
@@ -498,22 +484,23 @@ function coachTips(all,dateKey,now){
     }
   }
 
-  // 7. swaps for salty things logged on this day (built in list + your own salty regulars)
-  const seen=new Set();let swaps=0;
+  // 7. your own salty regulars (from history)
+  const seenReg=new Set();
   s.foods.forEach(food=>{
-    if(swaps>=2)return;
-    if(Number.isFinite(food.sod)&&food.sod<300)return; // already low salt (e.g. unsalted fries)
-    const chain=coachChainOf(food.name);const lead=chain?`next time at ${cEsc(chain)}, `:'next time, ';
-    const sw=COACH_SWAPS.find(x=>x.re.test(food.name));
+    if(seenReg.size>=1||(Number.isFinite(food.sod)&&food.sod<300))return;
     const reg=P.salty.find(r=>r.key===food.key);
-    let html='';
-    if(sw&&!seen.has(sw.tip)){seen.add(sw.tip);html=`<b>${cEsc(coachShortName(food.name))}</b>${Number.isFinite(food.sod)?` (${cMg(food.sod)})`:''}: ${lead}${sw.tip}.`;}
-    else if(reg&&!seen.has(reg.key)){seen.add(reg.key);html=`<b>${cEsc(coachShortName(reg.name))}</b> averages <b>${cMg(reg.sod)}</b> for you (${reg.count} times). A half portion or a lower salt version would help.`;}
-    if(html){swaps++;add(isToday?4.5:4,'info','🔁',html);}
+    if(reg&&!seenReg.has(reg.key)){seenReg.add(reg.key);
+      add(isToday?4.5:4,'info','🔁',`<b>${cEsc(coachShortName(reg.name))}</b> averages <b>${cMg(reg.sod)}</b> for you (${reg.count} times). A half portion or a lower salt version would help.`);}
   });
 
   tips.sort((a,b)=>a.pri-b.pri);
-  return{tips:tips.slice(0,isToday?6:4),mode:isToday?'today':'past',learn:L,forecast:fc};
+  // personal tips first, then rotating library tips fill the rest
+  const maxAll=isToday?6:4,maxPersonal=isToday?4:3;
+  const personal=tips.slice(0,maxPersonal);
+  const libCount=Math.min(3,Math.max(isToday?2:1,maxAll-personal.length));
+  let lib=[];
+  try{lib=coachLibraryTips(s,P,{isToday,nowMin,dateKey,now},libCount);}catch(e){console.warn('Tip library failed',e);}
+  return{tips:[...personal,...lib],mode:isToday?'today':'past',learn:L,forecast:fc};
 }
 
 // ── render ──
@@ -542,7 +529,7 @@ function renderCoach(){
   if(!r.tips.length){document.getElementById('coachTips').innerHTML='<div class="coach-empty">Log weight, food and drinks to get tips.</div>';}
   document.getElementById('coachTitle').textContent=r.mode==='today'?'Today so far':'Day recap';
   document.getElementById('coachUpdated').textContent=r.mode==='today'?'updated '+cClock(new Date().getHours()*60+new Date().getMinutes()):'';
-  if(r.tips.length)document.getElementById('coachTips').innerHTML=r.tips.map(t=>`<div class="coach-tip ${t.level}"><span class="coach-ic">${t.icon}</span><span>${t.html}</span></div>`).join('');
+  if(r.tips.length)document.getElementById('coachTips').innerHTML=r.tips.map(t=>`<div class="coach-tip ${t.level}"><span class="coach-ic">${t.icon}</span><span class="coach-tx">${t.html}</span>${t.trig&&r.mode==='today'?`<button class="coach-more" aria-label="Another tip" onclick="coachAnotherTip('${t.trig}')">↻</button>`:''}</div>`).join('');
   const L=r.learn;
   document.getElementById('coachFoot').textContent=L.model
     ?`Learned on this phone from ${L.days} days. Estimates only. Your care team's instructions come first.`
@@ -659,4 +646,180 @@ async function coachFetchWeather(opts){
     console.warn('Weather failed',e);
     if(opts.ask)alert(e&&e.code===1?'Location is off for this app, so weather can\'t load. You can allow it in Settings > Privacy > Location Services > Safari Websites.':'Couldn\'t load the weather right now. It will try again later.');
   }finally{coachWeatherBusy=false;}
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// ROTATING TIP LIBRARY (tips.js). Remembers what you've seen so tips don't
+// repeat for about a month, unlocks deeper tips as a topic keeps coming up,
+// and keeps the same picks for the whole day so the card doesn't reshuffle.
+// Memory lives in localStorage key cardiacLog_coachMem (not health data,
+// safe to lose; it's left out of backups on purpose).
+// ════════════════════════════════════════════════════════════════════════
+const COACH_MEM_KEY='cardiacLog_coachMem';
+const COACH_COOLDOWN_DAYS=30;
+const COACH_FOOD_TRIGGERS=[
+  ['fries',/\bfries\b|french fr|tater tot|hash brown/i],
+  ['pizza',/pizza|calzone|stromboli/i],
+  ['deli',/\bdeli\b|cold cut|lunch ?meat|luncheon|\bham\b|salami|bologna|pastrami|corned beef|prosciutto|sliced turkey|turkey slices|roast beef/i],
+  ['cured',/bacon|sausage|hot ?dog|kielbasa|chorizo|jerky|\bspam\b|pepperoni|bratwurst|vienna/i],
+  ['soup',/\bsoup|broth|chowder|bisque|\bstew\b|\bchili\b|ramen|\bpho\b|instant noodle|cup noodle|bouillon/i],
+  ['asian',/soy sauce|teriyaki|lo mein|fried rice|general tso|orange chicken|sesame chicken|chinese|hoisin|pad thai|sushi|\bmiso|dumpling|egg roll|stir fry|kung pao|panda express|drunken noodle/i],
+  ['mexican',/burrito|\btaco|quesadilla|nacho|enchilada|chipotle|\bqueso|tortilla|fajita|taco bell|tamale/i],
+  ['burger',/burger|whopper|big mac|baconator|quarter pounder/i],
+  ['friedchicken',/nugget|fried chicken|tenders|chicken strips|\bwings?\b|popeyes|\bkfc\b|chick.?fil.?a|crispy chicken|chicken sandwich/i],
+  ['breakfast',/bagel|breakfast sandwich|mcmuffin|croissant|biscuit|pancake|waffle|muffin|donut|doughnut|danish|french toast/i],
+  ['sandwich',/sandwich|\bsubs?\b|hoagie|\bwrap\b|panini|\bhero\b|grinder|\bclub\b|\bmelt\b/i],
+  ['pasta',/pasta|spaghetti|lasagna|ravioli|alfredo|marinara|meatball|\bparm|ziti|tortellini|mac and cheese|mac n cheese/i],
+  ['packaged',/canned|\bcan of\b|frozen (dinner|meal|entree)|lean cuisine|hot pocket|boxed|kraft|hamburger helper|rice a roni|stuffing|instant|tv dinner|microwave/i],
+  ['saltysnack',/\bchips\b|pretzel|cracker|popcorn|cheez|goldfish|dorito|cheeto|pringles|salted nuts|trail mix/i],
+  ['cheese',/\bcheese\b|cheddar|feta|parmesan|cottage cheese|string cheese|mozzarella|brie|halloumi/i],
+  ['protein_prep',/rotisserie|shrimp|smoked salmon|\blox\b|crab cake|fish stick|breaded fish|marinated/i],
+  ['salad',/salad|caesar/i],
+  ['condiment',/ketchup|mustard|\bbbq\b|barbecue|dressing|gravy|\bmayo|hot sauce|sriracha|relish|steak sauce|worcestershire|marinade|ranch/i],
+  ['pickled',/pickle|\bolives?\b|sauerkraut|kimchi|capers/i],
+  ['bread',/\bbread\b|toast|\brolls?\b|\bbun\b|\bpita\b|\bnaan\b|baguette/i],
+  ['cereal',/cereal|oatmeal|granola|cheerios|corn flakes|frosted/i]
+];
+const COACH_EATOUT=/restaurant|takeout|take out|delivery|doordash|uber ?eats|grubhub|diner|drive.?thru|fast food/i;
+
+function coachHash(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
+function coachTipId(trig,text){return trig+':'+coachHash(text).toString(36);}
+function coachMemLoad(){
+  try{const m=JSON.parse(localStorage.getItem(COACH_MEM_KEY)||'null');
+    if(m&&typeof m==='object')return{seen:m.seen||{},fired:m.fired||{},picks:m.picks||{}};}catch(e){}
+  return{seen:{},fired:{},picks:{}};
+}
+function coachMemSave(m,today){
+  // prune: picks 14 days, fired dates 180 days, seen 120 days
+  const cut14=cAddDays(today,-14),cut120=cAddDays(today,-120),cut180=cAddDays(today,-180);
+  Object.keys(m.picks).forEach(d=>{if(d<cut14)delete m.picks[d];});
+  Object.keys(m.seen).forEach(id=>{if(m.seen[id]<cut120)delete m.seen[id];});
+  Object.keys(m.fired).forEach(t=>{m.fired[t]=(m.fired[t]||[]).filter(d=>d>=cut180).slice(-60);if(!m.fired[t].length)delete m.fired[t];});
+  try{localStorage.setItem(COACH_MEM_KEY,JSON.stringify(m));}catch(e){/* memory is optional */}
+}
+function coachDepth(m,trig){const n=(m.fired[trig]||[]).length;return n<=2?1:n<=5?2:3;}
+
+// Which topics apply right now, most relevant first.
+function coachLibraryTriggers(s,P,ctx){
+  const out=[];const add=(trig,pri,food)=>{if(COACH_LIBRARY[trig])out.push({trig,pri,food:food||''});};
+  const {isToday,nowMin}=ctx;
+  // foods logged on this day that aren't already low sodium
+  const foodHits=[];let eat=null;
+  s.foods.forEach(f=>{
+    const lowNa=Number.isFinite(f.sod)&&f.sod<250;
+    if(!eat&&(COACH_EATOUT.test(f.name)||coachChainOf(f.name))&&!lowNa)eat=f;
+    if(lowNa)return;
+    const hit=COACH_FOOD_TRIGGERS.find(([,re])=>re.test(f.name));
+    if(hit&&!foodHits.some(h=>h.trig===hit[0]))foodHits.push({trig:hit[0],food:f.name,sod:Number.isFinite(f.sod)?f.sod:0});
+  });
+  foodHits.sort((a,b)=>b.sod-a.sod).forEach((h,i)=>add(h.trig,1+i*0.1,h.food));
+  if(eat)add('eatout',1.5,eat.name);
+  if(foodHits.some(h=>['packaged','cereal','bread','saltysnack'].includes(h.trig)))add('label',4);
+  // sodium
+  if(s.naLogged&&s.na>COACH_NA_TARGET){add('na_over',2);add('flavor',3.8);}
+  else if(isToday&&s.naLogged&&s.na>900&&nowMin<13*60)add('na_early',2);
+  else if(s.naLogged&&s.na<=COACH_NA_TARGET&&s.kcal>=800&&(!isToday||nowMin>=19*60))add('na_good',4);
+  // protein / carbs
+  if(s.kcal>=350&&(!isToday||nowMin>=12*60)){
+    const protPct=s.prot*4/s.kcal,carbPct=s.carb*4/s.kcal;
+    if(protPct<0.15)add('protein_low',3);
+    if(s.sugar>=s.carb*0.4||carbPct>=0.6)add('fastcarbs',3.5);
+  }
+  if(!isToday){add('general',9);return out.sort((a,b)=>a.pri-b.pri);}
+  // appetite
+  if(Number.isFinite(s.appetite)&&s.appetite<=2)add('appetite_low',2.5);
+  else if(Number.isFinite(s.appetite)&&s.appetite>=4&&nowMin<13*60)add('appetite_high',4);
+  // meal timing + ideas
+  const lowAp=Number.isFinite(s.appetite)&&s.appetite<=2;
+  if(nowMin>=11*60&&nowMin<15*60&&s.amKcal<100&&s.kcal<300)add('empty_morning',3);
+  if(nowMin<11*60&&s.amKcal===0&&!lowAp)add('breakfast_idea',4);
+  if(nowMin>=11*60&&nowMin<14*60&&s.midKcal===0)add('lunch_idea',4.5);
+  if(nowMin>=15.5*60&&nowMin<19.5*60&&s.pmKcal===0)add('dinner_idea',4.5);
+  if((nowMin>=14*60&&nowMin<16*60)||nowMin>=19.5*60)add('snack_idea',5);
+  if(nowMin>=19.5*60||s.late)add('late',4);
+  // weather + activity
+  const h=s.health;let badWx=false;
+  if(h){
+    const hi=Number.isFinite(h.tempHi)?h.tempHi:h.tempNow;const cond=String(h.cond||'').toLowerCase();
+    if(Number.isFinite(hi)&&(hi>=88||(hi>=82&&h.humidity>=65))){add('weather_hot',3);badWx=true;}
+    else if(/snow|sleet|ice|freezing|flurr|blizzard/.test(cond)||(Number.isFinite(hi)&&hi<=35)){add('weather_cold',3);badWx=true;}
+    else if(/rain|shower|storm|thunder|drizzle/.test(cond)){add('weather_wet',3);badWx=true;}
+  }
+  const usual=P.stepsUsual;
+  if(usual&&s.steps>=usual*1.2)add('steps_great',5);
+  else if(!badWx&&nowMin>=9*60&&nowMin<19*60&&(!usual||s.steps<usual*0.6))add('move',4.6);
+  // habits
+  if(!Number.isFinite(s.w)&&nowMin>=7*60&&nowMin<12*60)add('weigh_missing',2);
+  if(Number.isFinite(s.w))add('weigh',6);
+  if(s.diuTaken||P.diuUsual!==undefined)add('diu_habit',6);
+  if(s.foodsMissingNa>0)add('logging',3);else add('logging',7);
+  // streak: last 3 days all logged and on target
+  const last3=[1,2,3].map(k=>ctx.sums?.[cAddDays(ctx.dateKey,-k)]).filter(Boolean);
+  if(nowMin<14*60&&last3.length===3&&last3.every(d=>d.naLogged&&d.na<=COACH_NA_TARGET))add('streak',3.5);
+  add('label',6.5);add('cook',6.5);add('flavor',6.8);add('general',9);
+  // keep the most relevant entry per topic
+  const best={};out.forEach(o=>{if(!best[o.trig]||o.pri<best[o.trig].pri)best[o.trig]=o;});
+  return Object.values(best).sort((a,b)=>a.pri-b.pri);
+}
+
+function coachPickTip(m,trig,dateKey,exclude,seed){
+  const lib=COACH_LIBRARY[trig]||[];if(!lib.length)return null;
+  const depth=coachDepth(m,trig);
+  const items=lib.map(([lvl,text])=>({id:coachTipId(trig,text),lvl,text})).filter(t=>t.lvl<=depth&&!(exclude&&exclude.has(t.id)));
+  if(!items.length)return null;
+  const cutoff=cAddDays(dateKey,-COACH_COOLDOWN_DAYS);
+  const never=items.filter(t=>!m.seen[t.id]);
+  const rested=items.filter(t=>m.seen[t.id]&&m.seen[t.id]<cutoff);
+  let pool;
+  if(never.length){const top=Math.max(...never.map(t=>t.lvl));pool=never.filter(t=>t.lvl===top);} // newest depth first
+  else if(rested.length)pool=rested;
+  else pool=[...items].sort((a,b)=>(m.seen[a.id]||'').localeCompare(m.seen[b.id]||'')).slice(0,1); // all seen recently: the one seen longest ago
+  return pool[coachHash((seed||dateKey)+'|'+trig+'|'+(exclude?exclude.size:0))%pool.length];
+}
+
+function coachLibraryTips(s,P,ctx,count){
+  if(typeof COACH_LIBRARY==='undefined'||count<=0)return[];
+  const m=coachMemLoad();const day=ctx.dateKey;
+  ctx.sums=ctx.sums||(typeof getAllDays==='function'?(()=>{const all=getAllDays();const o={};[1,2,3].forEach(k=>{const d=cAddDays(day,-k);if(all[d])o[d]=coachDaySummary(all[d]);});return o;})():{});
+  const trigs=coachLibraryTriggers(s,P,ctx);
+  const picks=ctx.isToday?(m.picks[day]||(m.picks[day]={})):(m.picks[day]||{});
+  const chosen=[];let foodUsed=false;
+  const isFood=t=>COACH_FOOD_TRIGGERS.some(([k])=>k===t)||t==='eatout';
+  const usedIds=new Set(Object.values(picks).map(p=>p.id));
+  for(const t of trigs){
+    if(chosen.length>=count)break;
+    if(isFood(t.trig)&&foodUsed&&trigs.some(x=>!isFood(x.trig)&&!chosen.includes(x)))continue; // one food topic, then mix it up
+    let pick=picks[t.trig];
+    const lib=COACH_LIBRARY[t.trig]||[];
+    let tip=pick&&lib.map(([lvl,text])=>({id:coachTipId(t.trig,text),lvl,text})).find(x=>x.id===pick.id);
+    if(!tip&&!ctx.isToday){ // past days: show a tip but don't use it up
+      tip=coachPickTip(m,t.trig,day,usedIds);if(!tip)continue;
+      pick={id:tip.id,food:t.food};usedIds.add(tip.id);
+    } else if(!tip){
+      tip=coachPickTip(m,t.trig,day,usedIds);if(!tip)continue;
+      pick=picks[t.trig]={id:tip.id,food:t.food};usedIds.add(tip.id);
+      (m.fired[t.trig]=m.fired[t.trig]||[]);if(!m.fired[t.trig].includes(day))m.fired[t.trig].push(day);
+      m.seen[tip.id]=day;
+    }
+    if(isFood(t.trig))foodUsed=true;
+    chosen.push(t);
+    const food=pick.food||t.food;
+    const html=cEsc(tip.text).replace('{food}',food?`<b>${cEsc(coachShortName(food))}</b>`:'This');
+    chosen[chosen.length-1]._tip={pri:20,level:'lib',icon:'💬',html,trig:t.trig,lvl:tip.lvl};
+  }
+  if(ctx.isToday)coachMemSave(m,day);
+  return chosen.map(c=>c._tip);
+}
+
+// ↻ on a tip: swap it for another one on the same topic and remember both as seen.
+function coachAnotherTip(trig){
+  const m=coachMemLoad();const day=currentDate;
+  const picks=m.picks[day]||(m.picks[day]={});
+  const cur=picks[trig];
+  const exclude=new Set(Object.values(picks).map(p=>p.id));
+  (COACH_LIBRARY[trig]||[]).forEach(([lvl,text])=>{const id=coachTipId(trig,text);if(m.seen[id]===day)exclude.add(id);});
+  const tip=coachPickTip(m,trig,day,exclude,day+'#'+Date.now());
+  if(!tip){showToast&&showToast("That's every tip on this topic for now");return;}
+  picks[trig]={id:tip.id,food:cur?cur.food:''};m.seen[tip.id]=day;
+  coachMemSave(m,todayStr());renderCoach();
 }
