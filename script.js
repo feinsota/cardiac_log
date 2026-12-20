@@ -1087,7 +1087,7 @@ function removeBM(id){document.getElementById('bm-'+id)?.remove();bmEntries=bmEn
 function buildAIFoodHTML(fid,prefillName=''){
   return `
   <div class="aife-top">
-    <textarea class="aife-desc" id="food-name-${fid}" placeholder="Describe food/portion/restaurant — e.g. 'By Antidote scallion pancake 2 pieces' or 'half a Sprite 7.5oz can'" oninput="updateFoodFluid(${fid});updateBalance();autosave()">${prefillName}</textarea>
+    <textarea class="aife-desc" id="food-name-${fid}" placeholder="Describe food/portion/restaurant, or paste nutrition from ChatGPT and the numbers fill in" onpaste="foodPasteSoon(${fid})" oninput="updateFoodFluid(${fid});updateBalance();autosave()">${prefillName}</textarea>
     <div class="aife-actions">
       <label class="aife-photo-btn" title="Upload nutrition label or plate photo" for="food-photo-${fid}">📷</label>
       <input type="file" accept="image/*" class="aife-photo-input" id="food-photo-${fid}" onchange="handleFoodPhoto(${fid},this)">
