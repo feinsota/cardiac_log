@@ -1089,3 +1089,5 @@ input[id^="food-potassium"] {
 .coach-health { font-size: 12px; color: var(--text2); background: var(--primary-light); border-radius: var(--radius-sm); padding: 5px 9px; margin-bottom: 6px; }
 .coach-empty { font-size: 13px; color: var(--text3); padding: 4px 2px 8px; }
 .coach-import { width: 100%; margin: 2px 0 6px; padding: 8px; font-size: 13px; font-weight: 600; color: var(--primary); background: var(--primary-light); border: 1px solid var(--primary); border-radius: var(--radius-sm); cursor: pointer; font-family: 'Inter', sans-serif; }
+.coach-btns { display: flex; gap: 6px; }
+.coach-btns .coach-import { flex: 1; }

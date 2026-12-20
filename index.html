@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261220c">
+<link rel="stylesheet" href="style.css?v=20261220d">
 </head>
 <body>
 
@@ -87,7 +87,10 @@
       <div class="section-title"><span class="section-title-left">💡 <span id="coachTitle">Today so far</span></span><span class="coach-updated" id="coachUpdated"></span></div>
       <div class="coach-health" id="coachHealth" style="display:none"></div>
       <div id="coachTips"></div>
-      <button class="coach-import" id="coachImportBtn" onclick="importHealthFromClipboard()">❤️ Import Health &amp; weather</button>
+      <div class="coach-btns">
+        <button class="coach-import" id="coachImportBtn" onclick="importHealthFromClipboard()">❤️ Add steps from Health</button>
+        <button class="coach-import" id="coachWeatherBtn" style="display:none" onclick="coachFetchWeather({ask:true,force:true})">🌤️ Turn on local weather</button>
+      </div>
       <div class="coach-foot" id="coachFoot"></div>
     </div>
 
@@ -460,8 +463,8 @@
   </button>
 </div>
 
-<script src="env.js?v=20261220c"></script>
-<script src="coach.js?v=20261220c"></script>
-<script src="script.js?v=20261220c"></script>
+<script src="env.js?v=20261220d"></script>
+<script src="coach.js?v=20261220d"></script>
+<script src="script.js?v=20261220d"></script>
 </body>
 </html>

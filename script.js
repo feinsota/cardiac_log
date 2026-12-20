@@ -561,6 +561,7 @@ function loadDay(dateKey){
   drawWeightChart();
   updateProgressTab();
   applyLockedDayUI(dateKey, saved);
+  setTimeout(()=>coachFetchWeather(),300); // today only; no-op until you turn weather on
 }
 
 function autoCarryPriorWeight(dateKey){

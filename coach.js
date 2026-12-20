@@ -466,11 +466,12 @@ function renderCoach(){
       if(Number.isFinite(h.steps))bits.push(Math.round(h.steps).toLocaleString('en-US')+' steps');
       if(Number.isFinite(h.exMin))bits.push(Math.round(h.exMin)+' exercise min');
       const at=h.importedAt?new Date(h.importedAt):null;
-      strip.textContent=bits.join(' · ')+(at&&!isNaN(at)?` · from Health ${cClock(at.getHours()*60+at.getMinutes())}`:'');
+      strip.textContent=bits.join(' · ')+(at&&!isNaN(at)&&Number.isFinite(h.steps)?` · steps from Health ${cClock(at.getHours()*60+at.getMinutes())}`:'');
       strip.style.display='';
     } else strip.style.display='none';
   }
   const btn=document.getElementById('coachImportBtn');if(btn)btn.style.display=r.mode==='today'?'':'none';
+  const wb=document.getElementById('coachWeatherBtn');if(wb)wb.style.display=r.mode==='today'&&!coachSavedLoc()?'':'none';
   if(!r.tips.length){document.getElementById('coachTips').innerHTML='<div class="coach-empty">Log weight, food and drinks to get tips.</div>';}
   document.getElementById('coachTitle').textContent=r.mode==='today'?'Today so far':'Day recap';
   document.getElementById('coachUpdated').textContent=r.mode==='today'?'updated '+cClock(new Date().getHours()*60+new Date().getMinutes()):'';
@@ -482,7 +483,7 @@ function renderCoach(){
 }
 // keep time-of-day tips fresh while the app sits open
 setInterval(()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined')renderCoach();},5*60*1000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined')renderCoach();});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();coachFetchWeather();}});
 
 // ════════════════════════════════════════════════════════════════════════
 // APPLE HEALTH + WEATHER IMPORT
@@ -493,6 +494,11 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 // ════════════════════════════════════════════════════════════════════════
 function coachParseHealth(text){
   const t=String(text||'');
+  // The simple shortcut copies just today's step count, e.g. "8421" or "8,421 steps"
+  const bare=/^\s*([\d,]+(?:\.\d+)?)\s*(?:steps?|count)?\s*$/i.exec(t);
+  if(bare){const n=parseFloat(bare[1].replace(/,/g,''));
+    if(Number.isFinite(n)&&n>=0&&n<=150000)return{data:{steps:Math.round(n)},date:'',bareSteps:true};
+    return{error:'That number is too big to be a step count.'};}
   if(!/CARDIACLOG/i.test(t))return{error:'That doesn\'t look like the Health & Weather shortcut\'s text. Run the shortcut, then tap Import again.'};
   const get=k=>{const m=new RegExp('(?:^|[\\s|;,])'+k+'\\s*[=:]\\s*([^|;\\n]*?)(?=\\s+[a-z]+\\s*[=:]|[|;\\n]|$)','i').exec(t);return m?m[1].trim():'';};
   const num=v=>{const n=parseFloat(String(v).replace(/,/g,'').replace(/[^0-9.\-]/g,''));return Number.isFinite(n)?n:null;};
@@ -515,12 +521,75 @@ function coachParseHealth(text){
 async function importHealthFromClipboard(){
   let text='';
   try{text=await navigator.clipboard.readText();}catch(e){text='';}
-  if(!/CARDIACLOG/i.test(text))text=prompt('Paste the text the Health & Weather shortcut copied:')||'';
+  if(!text.trim())text=prompt('Paste the step count the shortcut copied:')||'';
   if(!text.trim())return;
   const r=coachParseHealth(text);
   if(r.error){alert(r.error);return;}
+  if(r.bareSteps&&!confirm(`Add ${r.data.steps.toLocaleString('en-US')} steps from Apple Health to ${fmtDateLabel(currentDate)}?`))return;
   if(r.date&&r.date!==currentDate&&!confirm(`This is from ${fmtDateLabel(r.date)}, but you're viewing ${fmtDateLabel(currentDate)}. Save it to the day you're viewing?`))return;
   healthData={...(healthData||{}),...r.data,importedAt:new Date().toISOString()};
   autosave();renderCoach();
-  showToast('Health & weather added');
+  showToast(r.bareSteps?'Steps added':'Health & weather added');
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// LOCAL WEATHER (Open-Meteo: free, no key). Your location is asked once,
+// rounded to about half a mile, and kept only on this phone. Only those rounded
+// coordinates are sent to Open-Meteo. Refreshes at most every 2 hours, today only.
+// ════════════════════════════════════════════════════════════════════════
+const WEATHER_LOC_KEY='cardiacLog_weatherLoc';
+function coachWeatherWord(c){
+  c=+c;
+  if(c===0)return 'Clear';if(c===1)return 'Mostly clear';if(c===2)return 'Partly cloudy';if(c===3)return 'Cloudy';
+  if(c===45||c===48)return 'Fog';if(c===56||c===57)return 'Freezing drizzle';if(c>=51&&c<=55)return 'Drizzle';
+  if(c===66||c===67)return 'Freezing rain';if(c>=61&&c<=65)return 'Rain';if(c>=71&&c<=77)return 'Snow';
+  if(c>=80&&c<=82)return 'Rain showers';if(c===85||c===86)return 'Snow showers';if(c>=95)return 'Thunderstorms';
+  return '';
+}
+function coachSavedLoc(){try{const l=JSON.parse(localStorage.getItem(WEATHER_LOC_KEY)||'null');return l&&Number.isFinite(l.lat)&&Number.isFinite(l.lon)?l:null;}catch(e){return null;}}
+let coachWeatherBusy=false;
+async function coachFetchWeather(opts){
+  opts=opts||{};
+  if(typeof currentDate==='undefined'||currentDate!==todayStr())return;
+  if(coachWeatherBusy)return;
+  let loc=coachSavedLoc();
+  if(!loc&&!opts.ask)return; // never pop a location prompt unless you tapped the button
+  const h=(typeof healthData!=='undefined'&&healthData)||{};
+  const last=Date.parse(h.weatherAt||'');
+  if(!opts.force&&!isNaN(last)&&Date.now()-last<2*3600*1000&&String(h.weatherAt).slice(0,10)===new Date().toISOString().slice(0,10))return;
+  coachWeatherBusy=true;
+  const dayAtStart=currentDate;
+  try{
+    if(!loc){
+      const pos=await new Promise((res,rej)=>{
+        if(!navigator.geolocation)return rej(new Error('no geolocation'));
+        navigator.geolocation.getCurrentPosition(res,rej,{enableHighAccuracy:false,timeout:15000,maximumAge:86400000});
+      });
+      loc={lat:Math.round(pos.coords.latitude*100)/100,lon:Math.round(pos.coords.longitude*100)/100};
+      try{localStorage.setItem(WEATHER_LOC_KEY,JSON.stringify(loc));}catch(e){}
+    }
+    const url=`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}`+
+      '&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code'+
+      '&temperature_unit=fahrenheit&timezone=auto&forecast_days=1';
+    const res=await fetch(url);
+    if(!res.ok)throw new Error('weather '+res.status);
+    const j=await res.json();
+    const num=v=>Number.isFinite(+v)&&v!==null?+v:undefined;
+    const w={tempNow:num(j.current?.temperature_2m),humidity:num(j.current?.relative_humidity_2m),
+      tempHi:num(j.daily?.temperature_2m_max?.[0]),tempLo:num(j.daily?.temperature_2m_min?.[0]),
+      cond:coachWeatherWord(j.current?.weather_code??j.daily?.weather_code?.[0]),
+      dayCond:coachWeatherWord(j.daily?.weather_code?.[0]),weatherAt:new Date().toISOString()};
+    Object.keys(w).forEach(k=>{if(w[k]===undefined||w[k]==='')delete w[k];});
+    if(w.tempHi===undefined&&w.tempNow===undefined)throw new Error('no weather data');
+    if(currentDate!==dayAtStart)return; // you switched days while it loaded; don't save onto the wrong day
+    // rain or snow later today counts too, even if it's dry right now
+    if(w.dayCond&&/rain|snow|drizzle|thunder|freezing|shower/i.test(w.dayCond)&&!/rain|snow|drizzle|thunder|freezing|shower/i.test(w.cond||''))w.cond=w.dayCond+' later';
+    delete w.dayCond;
+    healthData={...(healthData||{}),...w};
+    autosave();renderCoach();
+    if(opts.ask)showToast('Local weather on');
+  }catch(e){
+    console.warn('Weather failed',e);
+    if(opts.ask)alert(e&&e.code===1?'Location is off for this app, so weather can\'t load. You can allow it in Settings > Privacy > Location Services > Safari Websites.':'Couldn\'t load the weather right now. It will try again later.');
+  }finally{coachWeatherBusy=false;}
 }
