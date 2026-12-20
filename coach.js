@@ -816,16 +816,68 @@ function coachLibraryTriggers(s,P,ctx){
   return Object.values(best).sort((a,b)=>a.pri-b.pri);
 }
 
+// ── Foods you don't eat: tips that suggest them are never shown ──
+// Set on the Food tab (saved in your profile and backups). Each word also
+// covers the foods that are made from it: "beef" covers burgers, steak,
+// meatballs, pastrami...; "pork" covers ham, sausage, pepperoni...;
+// "chickpeas" covers hummus and falafel. Exceptions ("bacon") stay allowed.
+// Turkey, chicken and veggie versions (turkey burger, chicken sausage) are fine.
+const COACH_AVOID_CHICKPEA=['chickpea','garbanzo','hummus','houmous','falafel','\\bchana\\b','chole','aquafaba'];
+const COACH_AVOID_EXPAND={
+  beef:['beef','steak','sirloin','ribeye','brisket','pastrami','corned beef','roast beef','meatball','meatloaf','hamburger','cheeseburger','(?<!chicken |veggie |salmon |bean |black bean |impossible )burger','bologna','hot dog','frank(?:furter)?','short rib','cheesesteak','big mac','whopper','quarter pounder','baconator'],
+  pork:['pork','\\bham\\b','prosciutto','pancetta','salami','pepperoni','(?<!turkey |chicken |veggie )sausage','chorizo','kielbasa','bratwurst','\\bbrat\\b','carnitas','\\bspam\\b','bologna','hot dog','pulled pork','spare ribs','\\bbbq ribs'],
+  lamb:['\\blamb\\b','mutton','gyro','souvlaki'],
+  'ground turkey':['ground turkey','turkey burger','turkey meatball','turkey meatloaf','turkey sausage','turkey chili'],
+  'ground chicken':['ground chicken','chicken burger','chicken meatball','chicken sausage'],
+  shellfish:['shellfish','shrimp','prawn','crab','lobster','clam','mussel','scallop','oyster','crawfish','crayfish','calamari','squid','seafood'],
+  bananas:['banana(?!\\s*peppers?)'],banana:['banana(?!\\s*peppers?)'],
+  oatmeal:['oatmeal','overnight oats','rolled oats','steel cut oats','\\boats\\b','granola'],
+  broccoli:['broccoli','broccolini'],
+  'bean sprouts':['bean ?sprouts?','mung bean sprouts?'],
+  // eggs only count when eaten on their own; eggs inside a dish (fried rice, stir-fry, dumplings) are fine
+  'eggs on their own':['hard[- ]boiled eggs?','boiled eggs?','scrambled eggs?','fried eggs?','deviled eggs?','poached eggs?','\\bomelet','\\bomelette','egg whites?','egg salad','frittata','quiche','egg bites','\\beggs\\b(?! in | into |, rice)','\\ban egg\\b'],
+  chickpeas:COACH_AVOID_CHICKPEA,chickpea:COACH_AVOID_CHICKPEA
+};
+let coachAvoidCache={key:null,re:null,ok:null};
+function coachAvoidLists(){
+  const P=typeof PROFILE!=='undefined'&&PROFILE?PROFILE:{avoidFoods:'beef, pork, chickpeas',avoidOk:'bacon'};
+  const split=t=>String(t||'').toLowerCase().split(/[,;\n]+/).map(x=>x.replace(/\(.*?\)/g,'').trim()).filter(Boolean);
+  return{avoid:split(P.avoidFoods),ok:split(P.avoidOk)};
+}
+function coachEscRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
+function coachAvoidRe(){
+  const {avoid,ok}=coachAvoidLists();const key=avoid.join('|')+'#'+ok.join('|');
+  if(coachAvoidCache.key===key)return coachAvoidCache;
+  const pats=[];
+  avoid.forEach(w=>{
+    const ex=COACH_AVOID_EXPAND[w]||COACH_AVOID_EXPAND[w.replace(/s$/,'')];
+    if(ex)pats.push(...ex);
+    else pats.push('\\b'+coachEscRe(w.replace(/(es|s)$/,''))+'(?:e?s)?\\b'); // their own words, singular or plural
+  });
+  let re=null,okRe=null;
+  try{re=pats.length?new RegExp(pats.join('|'),'i'):null;}catch(e){ // older Safari without lookbehind: drop those patterns
+    const safe=pats.map(p=>p.replace(/\(\?<![^)]*\)/g,''));re=safe.length?new RegExp(safe.join('|'),'i'):null;}
+  if(ok.length)okRe=new RegExp(ok.map(w=>'\\b(?:turkey )?'+coachEscRe(w.replace(/(es|s)$/,''))+'(?:e?s)?\\b').join('|'),'gi');
+  coachAvoidCache={key,re,ok:okRe};
+  return coachAvoidCache;
+}
+// true if this text suggests or names a food on your "don't eat" list
+function coachAvoided(text){
+  const {re,ok}=coachAvoidRe();if(!re)return false;
+  let t=String(text||'');if(ok)t=t.replace(ok,' ');
+  return re.test(t);
+}
+
 function coachPickTip(m,trig,dateKey,exclude,seed){
   const lib=COACH_LIBRARY[trig]||[];if(!lib.length)return null;
   const depth=coachDepth(m,trig);
-  const items=lib.map(([lvl,text])=>({id:coachTipId(trig,text),lvl,text})).filter(t=>t.lvl<=depth&&!(exclude&&exclude.has(t.id)));
+  const items=lib.map(([lvl,text])=>({id:coachTipId(trig,text),lvl,text})).filter(t=>t.lvl<=depth&&!(exclude&&exclude.has(t.id))&&!coachAvoided(t.text));
   if(!items.length)return null;
   const cutoff=cAddDays(dateKey,-COACH_COOLDOWN_DAYS);
   const never=items.filter(t=>!m.seen[t.id]);
   const rested=items.filter(t=>m.seen[t.id]&&m.seen[t.id]<cutoff);
   let pool;
-  if(never.length){const top=Math.max(...never.map(t=>t.lvl));pool=never.filter(t=>t.lvl===top);} // newest depth first
+  if(never.length){const mine=never.filter(t=>t.lvl===0);const top=Math.max(...never.map(t=>t.lvl));pool=mine.length?mine:never.filter(t=>t.lvl===top);} // ideas built from foods you like first, then newest depth
   else if(rested.length)pool=rested;
   else pool=[...items].sort((a,b)=>(m.seen[a.id]||'').localeCompare(m.seen[b.id]||'')).slice(0,1); // all seen recently: the one seen longest ago
   return pool[coachHash((seed||dateKey)+'|'+trig+'|'+(exclude?exclude.size:0))%pool.length];
@@ -846,6 +898,7 @@ function coachLibraryTips(s,P,ctx,count){
     let pick=picks[t.trig];
     const lib=COACH_LIBRARY[t.trig]||[];
     let tip=pick&&lib.map(([lvl,text])=>({id:coachTipId(t.trig,text),lvl,text})).find(x=>x.id===pick.id);
+    if(tip&&coachAvoided(tip.text)){tip=null;if(ctx.isToday)delete picks[t.trig];pick=null;} // list changed since it was picked
     if(!tip&&!ctx.isToday){ // past days: show a tip but don't use it up
       tip=coachPickTip(m,t.trig,day,usedIds);if(!tip)continue;
       pick={id:tip.id,food:t.food};usedIds.add(tip.id);

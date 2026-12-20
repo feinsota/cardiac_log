@@ -431,6 +431,11 @@ late:[
 
 // ─────────── MEAL IDEAS ───────────
 breakfast_idea:[
+ [0,'Breakfast idea: a bagel scooped, with a thin layer of plain cream cheese, cucumber slices and a mango or pineapple cup on the side.'],
+ [0,'Breakfast idea: plain Greek yogurt with mango and pineapple. Count it toward fluid only if you blend it into a smoothie.'],
+ [0,'Breakfast idea: sourdough toast with butter and sliced turkey breast you roasted yourself. Store bought deli turkey runs much saltier.'],
+ [0,'Breakfast idea: a homemade mango smoothie with almond milk and Greek yogurt. Log it under Food and it counts toward your fluid for you.'],
+ [0,'Breakfast idea: a crispy latke made at home with no added salt, with plain yogurt and a little applesauce on top.'],
  [1,'Breakfast idea: oatmeal with berries and a spoon of unsalted peanut butter.'],
  [1,'Breakfast idea: two eggs scrambled with spinach and tomato, plus fruit.'],
  [1,'Breakfast idea: Greek yogurt with sliced banana and unsalted walnuts.'],
@@ -445,6 +450,13 @@ breakfast_idea:[
  [3,'Breakfast idea: sweet potato toast. Thin slices toasted, topped with nut butter and cinnamon.']
 ],
 lunch_idea:[
+ [0,'Lunch idea: a turkey breast sandwich on sourdough with provolone, sweet onion, banana peppers and oil and vinegar. Skip the extra pickles to save the most salt.'],
+ [0,'Lunch idea: baby gem Caesar with grilled chicken breast and dressing on the side. Dip your fork in the dressing instead of pouring it on.'],
+ [0,'Lunch idea: white meat rotisserie chicken (skin off) with a cucumber salad and a sweet potato.'],
+ [0,'Lunch idea: cucumber and eel cucumber sushi rolls with a side of edamame. Use a light touch of low sodium soy, or ginger and wasabi instead.'],
+ [0,'Lunch idea: a vegetable quesadilla with mozzarella or cheddar and a side of mango salsa you make with lime and jalapeño.'],
+ [0,'Lunch idea: steamed vegetable dumplings with white rice. Ask for sauce on the side, since dipping sauce is where most of the sodium is.'],
+ [0,'Lunch idea: a cup of homemade chicken noodle soup with pastina. Making it with no salt added broth saves over 1,000 mg compared with takeout, and it counts toward your fluid.'],
  [1,'Lunch idea: a salad with grilled chicken, chickpeas, vegetables and oil and vinegar.'],
  [1,'Lunch idea: a baked potato topped with Greek yogurt, chives and steamed broccoli.'],
  [2,'Lunch idea: tuna labeled no salt added mixed with lemon and olive oil, on greens or in a pita.'],
@@ -457,6 +469,20 @@ lunch_idea:[
  [2,'Lunch idea: a turkey burger patty you cooked yourself, over salad or on half a bun.']
 ],
 dinner_idea:[
+ [0,'Dinner idea: roasted branzino with lemon, garlic and herbs, white rice and a cucumber salad.'],
+ [0,'Dinner idea: baked cod with a light Parmesan crust, roasted potatoes and sweet onions.'],
+ [0,'Dinner idea: blackened catfish made with a no salt Cajun spice blend, sweet potato and baked sweet plantains. Southern flavor without the salt shaker.'],
+ [0,'Dinner idea: moo goo gai pan made at home with chicken breast, ginger, garlic and no salt added broth over white rice.'],
+ [0,'Dinner idea: ginger chicken stir fry over Singapore style rice noodles with curry powder, garlic and a measured teaspoon of low sodium soy.'],
+ [0,'Dinner idea: chicken risotto made with no salt added broth. Finish with a little Parmesan, which brings plenty of flavor on its own.'],
+ [0,'Dinner idea: spaghetti with no salt added marinara, fresh basil and grilled chicken breast. Jarred sauces vary a lot, so check the label.'],
+ [0,'Dinner idea: oven baked crispy chicken tenders coated in panko and Parmesan, with roasted potatoes. Restaurant crisp without the fryer salt.'],
+ [0,'Dinner idea: tamarind glazed chicken wings baked at home. Tamarind, ginger and garlic bring the tang so you need far less salt.'],
+ [0,'Dinner idea: Boston Market style rotisserie chicken at home with an herb rub, mashed sweet potatoes and cucumber salad.'],
+ [0,'Dinner idea: tilapia tacos with mango salsa, sweet onion and jalapeño in warm tortillas.'],
+ [0,'Dinner idea: udon with chicken breast and edamame in a homemade broth seasoned with ginger, garlic and scallion instead of packet seasoning. Count the broth as fluid.'],
+ [0,'Dinner idea: chicken tortilla soup made with no salt added broth, lime and a little cheddar. It counts toward fluid, so plan your drinks around it.'],
+ [0,'Dinner idea: homemade pan pizza with no salt added sauce, mozzarella and banana peppers. Store bought dough and cheese carry most of the salt, so go easy on the cheese.'],
  [1,'Dinner idea: baked salmon with lemon and dill, roasted potatoes and green beans.'],
  [1,'Dinner idea: chicken breast with garlic and herbs, brown rice and steamed broccoli.'],
  [2,'Dinner idea: a stir fry with chicken or tofu, lots of vegetables, ginger, garlic and a measured teaspoon of low sodium soy sauce.'],
@@ -471,6 +497,12 @@ dinner_idea:[
  [3,'Dinner idea: stuffed peppers with ground turkey, brown rice and no salt added tomato sauce.']
 ],
 snack_idea:[
+ [0,'Snack idea: cucumber slices with a yogurt dip seasoned with dill and garlic.'],
+ [0,"Snack idea: fresh mango or pineapple chunks. They're low in sodium, and the fruit's water doesn't need to be counted as fluid."],
+ [0,'Snack idea: a few garlic breadsticks you bake at home with garlic powder instead of garlic salt.'],
+ [0,'Snack idea: steamed edamame in the pod with lemon and chili flakes instead of salt.'],
+ [0,'Snack idea: a small cup of hot chocolate made with almond milk. Count it toward your fluid.'],
+ [0,'Snack idea: baked sweet plantain slices with a little cinnamon.'],
  [1,'Snack idea: an apple with unsalted peanut butter.'],
  [1,'Snack idea: Greek yogurt with berries.'],
  [1,'Snack idea: unsalted almonds or walnuts, about a small handful.'],

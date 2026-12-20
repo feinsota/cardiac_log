@@ -248,3 +248,21 @@ function foodLibAdd(){
   updateNutritionTotals();updateBalance();autosave();
   closeFoodLib();if(typeof showToast==='function')showToast('Added from library');
 }
+
+// ── Foods I don't eat (stored in the profile, used by coach.js) ──
+function renderAvoidBox(){
+  if(typeof PROFILE==='undefined')return;
+  const f=document.getElementById('avoidFoods'),o=document.getElementById('avoidOk'),sum=document.getElementById('avoidSummary');
+  if(f&&document.activeElement!==f)f.value=PROFILE.avoidFoods||'';
+  if(o&&document.activeElement!==o)o.value=PROFILE.avoidOk||'';
+  if(sum){const a=String(PROFILE.avoidFoods||'').split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean);sum.textContent=a.length?a.length+' listed':'none';}
+}
+function saveAvoidFoods(){
+  const f=(document.getElementById('avoidFoods')||{}).value||'',o=(document.getElementById('avoidOk')||{}).value||'';
+  const clean=t=>t.split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean).join(', ');
+  if(saveProfile({...PROFILE,avoidFoods:clean(f),avoidOk:clean(o)})){
+    renderAvoidBox();if(typeof renderCoach==='function')renderCoach();
+    if(typeof showToast==='function')showToast('Saved. Tips with those foods are skipped');
+  }
+}
+document.addEventListener('DOMContentLoaded',()=>setTimeout(renderAvoidBox,0));
