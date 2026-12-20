@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261220">
+<link rel="stylesheet" href="style.css?v=20261220c">
 </head>
 <body>
 
@@ -81,6 +81,15 @@
 
   <!-- ══════════ VITALS TAB ══════════ -->
   <div id="tab-vitals" class="tab-panel active">
+
+    <!-- Coach: tips from your own history (coach.js, on this phone only) -->
+    <div class="coach-card" id="coachCard" style="display:none">
+      <div class="section-title"><span class="section-title-left">💡 <span id="coachTitle">Today so far</span></span><span class="coach-updated" id="coachUpdated"></span></div>
+      <div class="coach-health" id="coachHealth" style="display:none"></div>
+      <div id="coachTips"></div>
+      <button class="coach-import" id="coachImportBtn" onclick="importHealthFromClipboard()">❤️ Import Health &amp; weather</button>
+      <div class="coach-foot" id="coachFoot"></div>
+    </div>
 
     <!-- Weight (AM) -->
     <div class="section">
@@ -451,7 +460,8 @@
   </button>
 </div>
 
-<script src="env.js?v=20261220"></script>
-<script src="script.js?v=20261220"></script>
+<script src="env.js?v=20261220c"></script>
+<script src="coach.js?v=20261220c"></script>
+<script src="script.js?v=20261220c"></script>
 </body>
 </html>

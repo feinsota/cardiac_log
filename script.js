@@ -22,6 +22,7 @@ let fluidEntries=[],outputEntries=[],bmEntries=[],diureticEntries=[],mealSection
 let mealCounter=0,fluidCounter=0,outputCounter=0,diureticCounter=0,foodCounter=0,exerciseCounter=0;
 let fluidNutrition={};
 let noDiureticsToday=false;
+let healthData=null; // Apple Health + weather for the day, imported via the iPhone Shortcut (coach.js)
 let apiKey=localStorage.getItem(API_KEY_KEY)||'';
 let saveTimer=null;
 let chartRangeDays=0;
@@ -376,6 +377,7 @@ function collectState(){
   const meals=mealSections.map(m=>({
     id:m.id,
     name:document.getElementById('meal-name-'+m.id)?.value||'',
+    time:document.getElementById('meal-time-'+m.id)?.value||'',
     foods:m.foods.map(fid=>({
       fid,
       name:document.getElementById('food-name-'+fid)?.value||'',
@@ -414,7 +416,8 @@ function collectState(){
     edema:document.getElementById('edema').value||'',
     funcStatus:document.getElementById('funcStatus').value||'',
     symptoms,notes:document.getElementById('notesField').value||'',
-    diuretics,noDiureticsToday,fluids,outputs,bms,meals,exercise,labs
+    diuretics,noDiureticsToday,fluids,outputs,bms,meals,exercise,labs,
+    ...(healthData?{health:healthData}:{})
   };
 }
 
@@ -431,6 +434,7 @@ function restoreState(raw){
     cb.closest('.sym-chip').classList.toggle('checked',cb.checked);
   });
   noDiureticsToday=state.noDiureticsToday||false;
+  healthData=state.health&&typeof state.health==='object'?state.health:null;
   updateNoDiuBtn();
   (state.diuretics||[]).forEach(d=>addDiuretic(d.drug||'',d.dose||'',d.time||''));
   (state.exercise||[]).forEach(e=>addExercise(e.type||'',e.duration||'',e.intensity||'Moderate',e.steps||''));
@@ -484,8 +488,9 @@ function restoreState(raw){
     const id=++mealCounter;mealSections.push({id,foods:[]});
     const container=document.getElementById('mealSections');
     const sec=document.createElement('div');sec.className='meal-section';sec.id='meal-'+id;
-    sec.innerHTML=`<div class="meal-header"><input value="${m.name||'Meal'}" id="meal-name-${id}" oninput="autosave()"><button class="remove-btn" style="font-size:12px;" onclick="removeMeal(${id})">Remove</button></div><div id="meal-foods-${id}"></div><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><hr class="meal-divider">`;
+    sec.innerHTML=`${buildMealHeaderHTML(id,m.name||'Meal')}<div id="meal-foods-${id}"></div><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><hr class="meal-divider">`;
     container.appendChild(sec);
+    document.getElementById('meal-time-'+id).value=m.time||'';
     (m.foods||[]).forEach(f=>{
       const fid=++foodCounter;
       const meal=mealSections.find(ms=>ms.id===id);if(meal)meal.foods.push(fid);
@@ -523,7 +528,7 @@ function setFoodField(fid,field,val){
 function clearForm(){
   fluidEntries=[];outputEntries=[];bmEntries=[];diureticEntries=[];mealSections=[];exerciseEntries=[];
   mealCounter=0;fluidCounter=0;outputCounter=0;diureticCounter=0;foodCounter=0;exerciseCounter=0;
-  fluidNutrition={};noDiureticsToday=false;
+  fluidNutrition={};noDiureticsToday=false;healthData=null;
   ['diureticLog','fluidList','outputLog','bmList','mealSections','exerciseLog'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.innerHTML='';
   });
@@ -1350,18 +1355,30 @@ async function aiLookupFood(fid){
   btn.disabled=false;btn.innerHTML='♥ AI';
 }
 
+function buildMealHeaderHTML(id,name){
+  return `<div class="meal-header"><input value="${escapeHtml(name)}" id="meal-name-${id}" oninput="autosave()"><input type="time" class="meal-time" id="meal-time-${id}" aria-label="Meal time" onchange="autosave()"><button class="remove-btn" style="font-size:12px;" onclick="removeMeal(${id})">Remove</button></div>`;
+}
+// Same rule as drinks: stamp the clock time when the first item goes in,
+// today only, and never overwrite a time that's already there.
+function stampMealTime(mealId){
+  const t=document.getElementById('meal-time-'+mealId);
+  if(!t||t.value)return;
+  if(currentDate!==todayStr())return;
+  t.value=nowTime();
+}
 function addMealSection(){
   const id=++mealCounter;mealSections.push({id,foods:[]});
   const container=document.getElementById('mealSections');
   const sec=document.createElement('div');sec.className='meal-section';sec.id='meal-'+id;
   const mealName=MEAL_NAMES[(id-1)%MEAL_NAMES.length];
-  sec.innerHTML=`<div class="meal-header"><input value="${mealName}" id="meal-name-${id}" oninput="autosave()"><button class="remove-btn" style="font-size:12px;" onclick="removeMeal(${id})">Remove</button></div><div id="meal-foods-${id}"></div><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><hr class="meal-divider">`;
+  sec.innerHTML=`${buildMealHeaderHTML(id,mealName)}<div id="meal-foods-${id}"></div><button class="add-btn" onclick="addAIFood(${id})">+ Add item</button><hr class="meal-divider">`;
   container.appendChild(sec);
 }
 function removeMeal(id){document.getElementById('meal-'+id)?.remove();mealSections=mealSections.filter(m=>m.id!==id);updateNutritionTotals();autosave();}
 function addAIFood(mealId){
   const fid=++foodCounter;
   const meal=mealSections.find(m=>m.id===mealId);if(meal)meal.foods.push(fid);
+  stampMealTime(mealId);
   const container=document.getElementById('meal-foods-'+mealId);
   const div=document.createElement('div');div.className='ai-food-entry';div.id='food-'+fid;
   div.innerHTML=buildAIFoodHTML(fid);
@@ -1465,6 +1482,7 @@ function applyFavoriteToCurrentMeal(fav){
   const mealId=mealSections[mealSections.length-1].id;
   const fid=++foodCounter;
   const meal=mealSections.find(m=>m.id===mealId);if(meal)meal.foods.push(fid);
+  stampMealTime(mealId);
   const container=document.getElementById('meal-foods-'+mealId);
   const div=document.createElement('div');div.className='ai-food-entry';div.id='food-'+fid;
   div.innerHTML=buildAIFoodHTML(fid,fav.name);
@@ -1544,68 +1562,16 @@ function updateProgressTab(){
     subEl.textContent='Enter today\'s weight to see';barFill.style.width='0%';
   }
 
-  // prediction engine
-  const entries=Object.entries(all).map(([d,s])=>({date:d,w:parseFloat(s.weightAM),data:s})).filter(e=>!isNaN(e.w)&&e.w>0).sort((a,b)=>a.date.localeCompare(b.date));
-  if(entries.length>=3){
-    const recent=entries.slice(-7);
-    const n=recent.length;
-    const sumX=recent.reduce((s,_,i)=>s+i,0),sumY=recent.reduce((s,e)=>s+e.w,0);
-    const sumXY=recent.reduce((s,e,i)=>s+i*e.w,0),sumX2=recent.reduce((s,_,i)=>s+i*i,0);
-    const slope=(n*sumXY-sumX*sumY)/(n*sumX2-sumX*sumX);
-    const intercept=(sumY-slope*sumX)/n;
-    let predicted=intercept+slope*n;
-    const trend7=entries.length>=7?(entries[entries.length-1].w-entries[entries.length-7].w):slope*7;
-    const modifiers=[];let adj=0;
-    // sodium
-    let todaySod=0;
-    if(today?.meals){today.meals.forEach(m=>(m.foods||[]).forEach(f=>todaySod+=parseFloat(f.sod||0)||0));}
-    if(today?.fluids){today.fluids.forEach(f=>{if(f.nutrition)todaySod+=f.nutrition.sodium_mg||0;});}
-    if(todaySod>3000){adj+=0.8;modifiers.push(`High Na (${Math.round(todaySod)}mg) → est. +0.5–1.0 lb fluid retention`);}
-    else if(todaySod>2000){adj+=0.4;modifiers.push(`Elevated Na (${Math.round(todaySod)}mg) → mild retention expected`);}
-    else if(todaySod>0&&todaySod<1000){adj-=0.2;modifiers.push(`Low Na day (${Math.round(todaySod)}mg) → favorable`);}
-    // liquid carbs
-    let liquidCarbs=0;
-    Object.values(fluidNutrition).forEach(n=>{if(n)liquidCarbs+=n.carbs_g||0;});
-    if(liquidCarbs>40){adj+=0.2;modifiers.push(`Liquid carbs ${Math.round(liquidCarbs)}g → possible transient glycogen-related increase`);}
-    // I/O
-    let totalOz=0,totalOutMl=0;
-    if(today?.fluids)today.fluids.forEach(f=>totalOz+=parseFloat(f.oz||0)||0);
-    if(today?.outputs)today.outputs.forEach(o=>totalOutMl+=parseInt(o.vol||0)||0);
-    const netMl=Math.round(totalOz*29.5735)-totalOutMl;
-    if(netMl>800){adj+=0.3;modifiers.push(`Net +I/O (~+${netMl}mL) → mild retention`);}
-    else if(netMl<-500){adj-=0.3;modifiers.push(`Net −I/O (~${netMl}mL) → adequate diuresis`);}
-    // exercise + steps
-    const exercise=today?.exercise||getExerciseState();
-    if(exercise?.length>0){
-      const hasStressTest=exercise.some(e=>e.type==='Stress test');
-      const hasVigorous=exercise.some(e=>e.intensity==='Vigorous'||e.intensity==='Maximal');
-      const totalMins=exercise.reduce((s,e)=>s+parseInt(e.duration||0),0);
-      const totalSteps=exercise.reduce((s,e)=>s+parseInt(e.steps||0),0);
-      if(hasStressTest){
-        adj-=0.5;modifiers.push('Stress test → transient dip from exertion/sweat (-0.5 lb)');
-      } else {
-        // Steps-based adjustment (cardiac-appropriate thresholds)
-        if(totalSteps>=12000){adj-=0.4;modifiers.push(`${totalSteps.toLocaleString()} steps (very active) → -0.4 lb`);}
-        else if(totalSteps>=8000){adj-=0.3;modifiers.push(`${totalSteps.toLocaleString()} steps (active) → -0.3 lb`);}
-        else if(totalSteps>=5000){adj-=0.2;modifiers.push(`${totalSteps.toLocaleString()} steps (moderate) → -0.2 lb`);}
-        else if(totalSteps>=2000){adj-=0.1;modifiers.push(`${totalSteps.toLocaleString()} steps (light) → -0.1 lb`);}
-        else if(totalSteps>0){
-          // Steps logged but below threshold — no weight adj, just note it
-          modifiers.push(`${totalSteps.toLocaleString()} steps (sedentary range)`);
-        } else if(hasVigorous&&totalMins>30){
-          // No steps logged but vigorous exercise — fallback
-          adj-=0.3;modifiers.push(`Vigorous exercise ${totalMins}min → -0.3 lb`);
-        }
-      }
-    }
-    predicted+=adj;
-    const diff=predicted-(isNaN(w)?entries[entries.length-1].w:w);
-    const confidence=modifiers.length>0?'moderate':'low';
-    document.getElementById('predWeight').textContent=predicted.toFixed(1)+' lb';
-    document.getElementById('predTrend').textContent=(trend7>=0?'+':'')+trend7.toFixed(1)+' lb';
-    document.getElementById('predTrend').style.color=trend7<0?'var(--accent)':trend7>1?'var(--alert)':'var(--text)';
-    const baseText=`${recent.length}-day trend: ${slope>=0?'+':''}${slope.toFixed(2)} lb/day. Predicted ${diff>=0?'+':''}${diff.toFixed(1)} lb from today. Confidence: ${confidence}.`;
-    const modText=modifiers.length>0?' Factors: '+modifiers.join('; '):slope<0?' Downward trajectory — diuresis effective.':Math.abs(slope)<0.1?' Weight stable.':' Upward trajectory — monitor volume.';
+  // tomorrow's forecast: shared with the coach card (coach.js) so both show the same number
+  const fc=coachForecast(all,currentDate);
+  if(fc){
+    document.getElementById('predWeight').textContent=fc.predicted.toFixed(1)+' lb';
+    document.getElementById('predTrend').textContent=(fc.trend7>=0?'+':'')+fc.trend7.toFixed(1)+' lb';
+    document.getElementById('predTrend').style.color=fc.trend7<0?'var(--accent)':fc.trend7>1?'var(--alert)':'var(--text)';
+    const baseText=fc.personal
+      ?`Personal forecast from your last ${fc.n} mornings: ${fc.delta>=0?'+':''}${fc.delta.toFixed(1)} lb from ${fc.baseDate===currentDate?'today':'your last weight'}, usually within ${fc.range.toFixed(1)} lb.`
+      :`7-day trend: ${fc.slope>=0?'+':''}${fc.slope.toFixed(2)} lb/day. Predicted ${fc.delta>=0?'+':''}${fc.delta.toFixed(1)} lb. General estimate until about 40 days of history.`;
+    const modText=fc.factors.length>0?' Factors: '+fc.factors.map(x=>x.text).join('; '):fc.slope<0?' Downward trajectory, diuresis effective.':Math.abs(fc.slope)<0.1?' Weight stable.':' Upward trajectory, monitor volume.';
     document.getElementById('predRationale').textContent=baseText+modText;
   } else {
     document.getElementById('predWeight').textContent='—';
@@ -1628,6 +1594,7 @@ function updateProgressTab(){
   });
 
   generateClinicalNote();
+  renderCoach();
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -1878,7 +1845,7 @@ ${bmLines.length?bmLines.join('\n'):'    None recorded'}
 ───────────────────────────────────────────────────
 ACTIVITY
 
-${exLines}
+${exLines}${healthData?`\n  Apple Health: ${healthData.steps!=null?Math.round(healthData.steps).toLocaleString()+' steps':''}${healthData.exMin!=null?' · '+Math.round(healthData.exMin)+' exercise min':''}${healthData.activeKcal!=null?' · '+Math.round(healthData.activeKcal)+' active kcal':''}`:''}${healthData&&healthData.tempHi!=null?`\n  Weather: high ${Math.round(healthData.tempHi)}°F${healthData.cond?', '+healthData.cond:''}`:''}
 
 ───────────────────────────────────────────────────
 CLINICAL OBSERVATIONS
