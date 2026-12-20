@@ -1102,3 +1102,28 @@ input[id^="food-potassium"] {
 .coach-tip.lib { border-left-color: var(--border-strong); background: var(--surface); border: 1px solid var(--border); border-left-width: 3px; }
 .coach-tx { flex: 1; }
 .coach-more { flex-shrink: 0; background: none; border: none; color: var(--primary); font-size: 17px; line-height: 1; padding: 0 2px; cursor: pointer; }
+
+/* ── SMART CHECKLIST ── */
+.cc-items { gap: 6px; }
+button.cc-item { background: var(--surface2); border: 1px solid var(--border); border-radius: 14px; padding: 4px 9px; cursor: pointer; font-family: 'Inter', sans-serif; }
+button.cc-item small { font-size: 10.5px; opacity: 0.85; }
+.cc-item.na { color: var(--text3); }
+.cc-item.warn { border-color: var(--amber-mid); background: var(--amber-light); }
+.cc-item.opt { opacity: 0.75; }
+.cc-gear { background: none; border: none; font-size: 16px; color: var(--text3); cursor: pointer; padding: 2px 6px; }
+.cc-action { margin-top: 8px; padding: 8px 10px; background: var(--surface2); border-radius: var(--radius-sm); border: 1px solid var(--border); }
+.cca-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.cca-title span { font-weight: 400; color: var(--text2); }
+.cca-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.cca-btns button, .rb-go { font-size: 12.5px; padding: 5px 10px; border-radius: var(--radius-sm); border: 1px solid var(--primary); background: var(--primary-light); color: var(--primary); cursor: pointer; font-family: 'Inter', sans-serif; }
+.rb-go { padding: 2px 8px; margin-left: 4px; font-size: 11.5px; }
+.rb-note { font-size: 11.5px; margin-top: 6px; opacity: 0.8; }
+.cc-settings { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+.ccs-head { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text3); margin-bottom: 6px; }
+.ccs-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--border); }
+.ccs-name { font-size: 13px; color: var(--text); }
+.ccs-due { font-size: 11px; color: var(--text3); }
+.ccs-seg { display: flex; flex-shrink: 0; border: 1px solid var(--border-med); border-radius: 14px; overflow: hidden; }
+.ccs-seg button { font-size: 11.5px; padding: 4px 8px; border: none; background: var(--surface); color: var(--text2); cursor: pointer; font-family: 'Inter', sans-serif; }
+.ccs-seg button.on { background: var(--primary); color: #fff; }
+.cc-flash { outline: 2px solid var(--amber-mid); outline-offset: 3px; border-radius: 6px; transition: outline-color 0.3s; }

@@ -536,8 +536,8 @@ function renderCoach(){
     :`Learning on this phone (${L.n} of ${COACH_MIN_PAIRS} mornings needed for personal forecasts). Estimates only. Your care team's instructions come first.`;
 }
 // keep time-of-day tips fresh while the app sits open
-setInterval(()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined')renderCoach();},5*60*1000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();coachFetchWeather();}});
+setInterval(()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();if(typeof updateCompletion==='function')updateCompletion();}},5*60*1000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&typeof currentDate!=='undefined'){renderCoach();coachFetchWeather();if(typeof updateCompletion==='function')updateCompletion();}});
 
 // ════════════════════════════════════════════════════════════════════════
 // APPLE HEALTH + WEATHER IMPORT

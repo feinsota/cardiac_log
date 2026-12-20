@@ -419,7 +419,8 @@ function collectState(){
     funcStatus:document.getElementById('funcStatus').value||'',
     symptoms,notes:document.getElementById('notesField').value||'',
     diuretics,noDiureticsToday,fluids,outputs,bms,meals,exercise,labs,
-    ...(healthData?{health:healthData}:{})
+    ...(healthData?{health:healthData}:{}),
+    ...(Object.keys(dayChecks).length?{checks:{...dayChecks}}:{})
   };
 }
 
@@ -439,6 +440,7 @@ function restoreState(raw){
   });
   noDiureticsToday=state.noDiureticsToday||false;
   healthData=state.health&&typeof state.health==='object'?state.health:null;
+  dayChecks=state.checks&&typeof state.checks==='object'?{...state.checks}:{};
   updateNoDiuBtn();
   (state.diuretics||[]).forEach(d=>addDiuretic(d.drug||'',d.dose||'',d.time||''));
   (state.exercise||[]).forEach(e=>addExercise(e.type||'',e.duration||'',e.intensity||'Moderate',e.steps||''));
@@ -532,7 +534,8 @@ function setFoodField(fid,field,val){
 function clearForm(){
   fluidEntries=[];outputEntries=[];bmEntries=[];diureticEntries=[];mealSections=[];exerciseEntries=[];
   mealCounter=0;fluidCounter=0;outputCounter=0;diureticCounter=0;foodCounter=0;exerciseCounter=0;
-  fluidNutrition={};noDiureticsToday=false;healthData=null;
+  fluidNutrition={};noDiureticsToday=false;healthData=null;dayChecks={};
+  const cca=document.getElementById('ccAction');if(cca){cca.style.display='none';cca.dataset.key='';}
   ['diureticLog','fluidList','outputLog','bmList','mealSections','exerciseLog'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.innerHTML='';
   });
@@ -557,7 +560,7 @@ function loadDay(dateKey){
     restoreState(saved);
     setSaveStatus('saved',`Saved — ${fmtDateLabel(dateKey)}`);
   } else {
-    addDiuretic();addFluid();addOutput();addMealSection();
+    addDiuretic();addFluid();addMealSection(); // no starter output row: it used to count as a 300 mL void you never logged
     setSaveStatus('saved','New day — changes will auto-save');
     // Auto-carry prior day weight — find most recent logged weight before this date
     autoCarryPriorWeight(dateKey);
@@ -626,6 +629,7 @@ function manualSave(){
 }
 function autosave(){
   setSaveStatus('unsaved','Unsaved changes');
+  updateCompletion();
   if(saveTimer)clearTimeout(saveTimer);
   saveTimer=setTimeout(()=>{
     saveDay(currentDate,collectState());
@@ -650,24 +654,7 @@ function getCompletionStatus(){
   };
 }
 
-function updateCompletion(){
-  const s=getCompletionStatus();
-  const items=[
-    {key:'weight',label:'Weight'},
-    {key:'intake',label:'Intake'},
-    {key:'output',label:'Output'},
-    {key:'diuretics',label:'Diuretics'}
-  ];
-  const doneCount=items.filter(i=>s[i.key]).length;
-  const pct=Math.round((doneCount/items.length)*100);
-  document.getElementById('ccPct').textContent=pct+'%';
-  document.getElementById('ccBarFill').style.width=pct+'%';
-  const container=document.getElementById('ccItems');
-  container.innerHTML=items.map(item=>{
-    const done=s[item.key];
-    return `<span class="cc-item ${done?'done':'miss'}">${done?'✔':'✖'} ${item.label}</span>`;
-  }).join('');
-}
+// updateCompletion() lives in checklist.js (smart, time aware checklist)
 
 // ════════════════════════════════════════════════════════════════════════
 // COLLAPSIBLE SECTIONS
@@ -1763,20 +1750,16 @@ ${labEvents?'Follow up: '+labEvents:''}`;
 // REPORT GENERATION
 // ════════════════════════════════════════════════════════════════════════
 function generateReport(){
-  // check completion first
-  const s=getCompletionStatus();
-  const missing=[];
-  if(!s.weight)missing.push('Morning weight');
-  if(!s.intake)missing.push('Fluid intake');
-  if(!s.output)missing.push('Urine output');
-  if(!s.diuretics)missing.push('Diuretics (or mark as none)');
+  // smart checklist gate: today only blocks on items already overdue
+  const gate=checklistGate();
   const blockedEl=document.getElementById('reportBlockedMsg');
-  if(missing.length>0){
+  if(gate.blocked.length>0){
     blockedEl.style.display='';
-    blockedEl.innerHTML=`<strong>Missing required data — report generation blocked:</strong><ul>${missing.map(m=>`<li>${m}</li>`).join('')}</ul>`;
+    blockedEl.innerHTML=`<strong>${gate.isToday?'Still needed before the report:':'This day is missing required items:'}</strong><ul>${gate.blocked.map(i=>`<li>${i.label} <button type="button" class="rb-go" onclick="goToCheck('${i.key}')">Log it</button>${i.na?` <button type="button" class="rb-go" onclick="checkAction('${i.key}');document.getElementById('completionCard').scrollIntoView({behavior:'smooth'})">N/A</button>`:''}</li>`).join('')}</ul><div class="rb-note">Change what's required with ⚙︎ on the Daily Charting Status card.</div>`;
     document.getElementById('reportArea').style.display='none';
     return;
   }
+  const pendingNote=gate.pending.length?`\nPENDING (not due yet): ${gate.pending.map(i=>i.label+' '+checkDueText(i.due)).join(', ')}\n`:'';
   blockedEl.style.display='none';
 
   const now=new Date();const dateStr=fmtDateLabel(currentDate);const timeStr=now.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
@@ -1824,7 +1807,7 @@ function generateReport(){
   const report=`═══════════════════════════════════════════════════
 CARDIAC CLINICAL SUMMARY
 ${dateStr}
-Generated: ${timeStr}
+Generated: ${timeStr}${pendingNote}
 ═══════════════════════════════════════════════════
 
 PATIENT
