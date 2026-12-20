@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261220e">
+<link rel="stylesheet" href="style.css?v=20261220f">
 </head>
 <body>
 
@@ -112,6 +112,17 @@
         </div>
       </div>
       <div class="weigh-time-row"><label for="weightTime">Weighed at</label><input type="time" id="weightTime" onchange="autosave()"></div>
+      <div class="appetite-row">
+        <label>Appetite this morning</label>
+        <input type="hidden" id="appetite">
+        <div class="appetite-chips" id="appetiteChips">
+          <button type="button" data-v="1" onclick="setAppetite(1)">None</button>
+          <button type="button" data-v="2" onclick="setAppetite(2)">Low</button>
+          <button type="button" data-v="3" onclick="setAppetite(3)">Normal</button>
+          <button type="button" data-v="4" onclick="setAppetite(4)">Hungry</button>
+          <button type="button" data-v="5" onclick="setAppetite(5)">Very hungry</button>
+        </div>
+      </div>
       <div class="dry-weight-note" id="dryWeightNote">🎯 No dry weight target set yet</div>
 
 
@@ -464,8 +475,8 @@
   </button>
 </div>
 
-<script src="env.js?v=20261220e"></script>
-<script src="coach.js?v=20261220e"></script>
-<script src="script.js?v=20261220e"></script>
+<script src="env.js?v=20261220f"></script>
+<script src="coach.js?v=20261220f"></script>
+<script src="script.js?v=20261220f"></script>
 </body>
 </html>

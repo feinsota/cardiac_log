@@ -413,6 +413,7 @@ function collectState(){
   return{
     weightAM:document.getElementById('weightAM').value||'',
     weightTime:document.getElementById('weightTime')?.value||'',
+    appetite:document.getElementById('appetite')?.value||'',
     weightPrior:document.getElementById('weightPrior').value||'',
     edema:document.getElementById('edema').value||'',
     funcStatus:document.getElementById('funcStatus').value||'',
@@ -427,6 +428,7 @@ function restoreState(raw){
   clearForm();
   document.getElementById('weightAM').value=state.weightAM||'';
   document.getElementById('weightTime').value=state.weightTime||'';
+  document.getElementById('appetite').value=state.appetite||'';syncAppetiteChips();
   document.getElementById('weightPrior').value=state.weightPrior||'';
   document.getElementById('edema').value=state.edema||'';
   document.getElementById('funcStatus').value=state.funcStatus||'';
@@ -534,7 +536,7 @@ function clearForm(){
   ['diureticLog','fluidList','outputLog','bmList','mealSections','exerciseLog'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.innerHTML='';
   });
-  ['weightAM','weightTime','weightPrior','edema','funcStatus','notesField','labK','labNa','labCr','labBNP','labTSH','labFT4','labEvents'].forEach(id=>{
+  ['weightAM','weightTime','appetite','weightPrior','edema','funcStatus','notesField','labK','labNa','labCr','labBNP','labTSH','labFT4','labEvents'].forEach(id=>{
     const el=document.getElementById(id);if(el)el.value='';
   });
   document.querySelectorAll('.lab-field input').forEach(el=>el.classList.remove('flagged-low','flagged-high'));
@@ -544,7 +546,7 @@ function clearForm(){
   const dd=document.getElementById('deltaDisplay');if(dd){dd.textContent='—';dd.className='delta-display';}
   const ra=document.getElementById('reportArea');if(ra)ra.style.display='none';
   const rb=document.getElementById('reportBlockedMsg');if(rb)rb.style.display='none';
-  updateNoDiuBtn();
+  updateNoDiuBtn();syncAppetiteChips();
 }
 
 function loadDay(dateKey){
@@ -573,6 +575,16 @@ function stampWeightTime(){
   if(!t||t.value||currentDate!==todayStr())return;
   if(!parseFloat(document.getElementById('weightAM')?.value))return;
   t.value=nowTime();
+}
+const APPETITE_LABELS={1:'None',2:'Low',3:'Normal',4:'Hungry',5:'Very hungry'};
+function setAppetite(v){
+  const el=document.getElementById('appetite');if(!el)return;
+  el.value=el.value===String(v)?'':String(v); // tap again to clear
+  syncAppetiteChips();autosave();
+}
+function syncAppetiteChips(){
+  const v=document.getElementById('appetite')?.value||'';
+  document.querySelectorAll('#appetiteChips button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
 }
 function autoCarryPriorWeight(dateKey){
   const all=getAllDays();
@@ -1861,6 +1873,7 @@ ${exLines}${healthData?`\n  Apple Health: ${healthData.steps!=null?Math.round(he
 ───────────────────────────────────────────────────
 CLINICAL OBSERVATIONS
 
+  Appetite (AM):      ${APPETITE_LABELS[document.getElementById('appetite')?.value]||'Not recorded'}
   Edema:              ${edema}
   Functional status:  ${func}
   Symptoms:           ${symptoms.length?symptoms.join(', '):'None reported'}

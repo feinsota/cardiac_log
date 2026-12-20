@@ -10,8 +10,8 @@ const COACH_WINDOW_DAYS=365;         // learn from up to 12 months
 const COACH_MIN_PAIRS=40;            // day→next-morning pairs needed before trusting a personal model
 const COACH_LATE_MIN=20*60;          // "late" eating = 8 PM or later
 const COACH_LATE_NAME=/snack|late|night|dessert|midnight/i;
-const COACH_SIGNS={na:1,inL:1,outL:-1,steps:-1,diu:-1,late:1,liqCarb:1,dev:-1};
-const COACH_FEATS=['na','inL','outL','steps','diu','late','liqCarb','dev'];
+const COACH_SIGNS={na:1,inL:1,outL:-1,steps:-1,diu:-1,late:1,back:1,liqCarb:1,dev:-1};
+const COACH_FEATS=['na','inL','outL','steps','diu','late','back','liqCarb','dev'];
 const COACH_DAYNAMES=['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'];
 
 // ── small helpers ──
@@ -41,12 +41,13 @@ function coachShortName(name){const s=String(name||'').trim().replace(/\s+/g,' '
 
 // ── one day, boiled down to the numbers the coach uses ──
 function coachDaySummary(day){
-  const out={weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
+  const out={appetite:NaN,amKcal:0,midKcal:0,pmKcal:0,timedKcal:0,weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
     steps:0,diuTaken:false,diuKnown:false,diuMin:null,liqCarb:0,late:false,lateKnown:false,lateMin:null,
     eveOz:0,timedFluids:false,foods:[],foodsMissingNa:0,weightPrior:NaN};
   if(!day||typeof day!=='object')return out;
   const w=cNum(day.weightAM);if(w>=50&&w<=700)out.w=w;
   out.weighMin=cMin(day.weightTime);
+  const ap=parseInt(day.appetite,10);if(ap>=1&&ap<=5)out.appetite=ap;
   const wp=cNum(day.weightPrior);if(wp>=50&&wp<=700)out.weightPrior=wp;
   (Array.isArray(day.meals)?day.meals:[]).forEach(m=>{
     if(!m||!Array.isArray(m.foods))return;
@@ -54,6 +55,11 @@ function coachDaySummary(day){
     if(!foods.length)return;
     out.lateKnown=true;
     const t=cMin(m.time);
+    // when this meal happened: its time if saved, otherwise its name
+    const nm=String(m.name||'');
+    const per=t!==null?(t<11*60?'am':t<15*60?'mid':'pm'):/breakfast|brunch|morning/i.test(nm)?'am':/lunch/i.test(nm)?'mid':/dinner|supper|late|night|dessert/i.test(nm)?'pm':'';
+    const mk=foods.reduce((a,f)=>a+cPos(f.kcal),0);
+    if(per&&mk>0){out[per+'Kcal']+=mk;out.timedKcal+=mk;}
     const isLate=t!==null?t>=COACH_LATE_MIN:COACH_LATE_NAME.test(m.name||'');
     if(isLate){out.late=true;if(t!==null)out.lateMin=out.lateMin===null?t:Math.min(out.lateMin,t);}
     foods.forEach(f=>{
@@ -73,6 +79,7 @@ function coachDaySummary(day){
       out.carb+=cPos(n.carbs_g);out.sugar+=cPos(n.sugar_g);out.liqCarb+=cPos(n.carbs_g);}
     const t=cMin(f.time);
     if(t!==null&&oz>0){out.timedFluids=true;if(t>=18*60)out.eveOz+=oz;}
+    if(t!==null&&n&&cPos(n.kcal)){const per=t<11*60?'am':t<15*60?'mid':'pm';out[per+'Kcal']+=cPos(n.kcal);out.timedKcal+=cPos(n.kcal);}
   });
   out.inLogged=out.inOz>0;
   const outs=Array.isArray(day.outputs)?day.outputs:[];
@@ -92,6 +99,14 @@ function coachDaySummary(day){
   return out;
 }
 
+// Day shape from meal timing. 'back' = little or nothing before 11 AM and most food after 3 PM.
+function coachDayShape(s){
+  if(s.kcal<600||s.timedKcal<s.kcal*0.8)return '';
+  const pmShare=s.pmKcal/s.timedKcal;
+  if(s.amKcal<100&&pmShare>=0.6)return 'back';
+  if(s.amKcal>=150&&pmShare<0.6)return 'even';
+  return 'mixed';
+}
 // Model inputs for one day. NaN = not logged (the model fills in your typical value).
 function coachFeatures(s,dev){
   return{
@@ -101,6 +116,7 @@ function coachFeatures(s,dev){
     steps:s.steps>0?s.steps/1000:NaN,
     diu:s.diuKnown?(s.diuTaken?1:0):NaN,
     late:s.lateKnown?(s.late?1:0):NaN,
+    back:(()=>{const sh=coachDayShape(s);return sh?(sh==='back'?1:0):NaN;})(),
     liqCarb:s.inLogged?s.liqCarb/50:NaN,
     dev:Number.isFinite(dev)?dev:NaN
   };
@@ -235,6 +251,23 @@ function coachPatterns(L,refDate){
   // missed diuretic days
   const off=pairs.filter(p=>p.s.diuKnown&&!p.s.diuTaken),on=pairs.filter(p=>p.s.diuTaken);
   if(off.length>=5&&on.length>=8){const d=meanY(off)-meanY(on);if(d>=0.3)P.noDiu={diff:d,n:off.length};}
+  // empty mornings + heavy afternoons/evenings vs more even days → next morning
+  const back=pairs.filter(p=>coachDayShape(p.s)==='back'),even=pairs.filter(p=>coachDayShape(p.s)==='even');
+  if(back.length>=8&&even.length>=8)P.backload={diff:meanY(back)-meanY(even),n:back.length,nEven:even.length};
+  // how often your mornings are empty lately vs the month before
+  const shaped=d=>{const sh=coachDayShape(sums[d]);return sh?sh:null;};
+  const inRange=(a,b)=>dates.filter(d=>d>=cAddDays(refDate,a)&&d<cAddDays(refDate,b)).map(shaped).filter(Boolean);
+  const r14=inRange(-14,0),p14=inRange(-28,-14);
+  if(r14.length>=7)P.backRecent={k:r14.filter(x=>x==='back').length,n:r14.length,kPrev:p14.filter(x=>x==='back').length,nPrev:p14.length};
+  // appetite: last 14 mornings vs the 14 before
+  const apIn=(a,b)=>dates.filter(d=>d>=cAddDays(refDate,a)&&d<cAddDays(refDate,b)).map(d=>sums[d].appetite).filter(Number.isFinite);
+  const a14=apIn(-14,0),ap14=apIn(-28,-14),a7=apIn(-7,0);
+  if(a14.length>=5)P.appetite={low14:a14.filter(v=>v<=2).length,n14:a14.length,lowPrev:ap14.filter(v=>v<=2).length,nPrev:ap14.length,low7:a7.filter(v=>v<=2).length,n7:a7.length};
+  // next morning's appetite after back-loaded or late evenings vs other days
+  const nextAp=d=>{const x=sums[cAddDays(d,1)];return x?x.appetite:NaN;};
+  const afterHeavy=dates.filter(d=>d<refDate&&(coachDayShape(sums[d])==='back'||sums[d].late)).map(nextAp).filter(Number.isFinite);
+  const afterOther=dates.filter(d=>d<refDate&&sums[d].lateKnown&&coachDayShape(sums[d])!=='back'&&!sums[d].late).map(nextAp).filter(Number.isFinite);
+  if(afterHeavy.length>=6&&afterOther.length>=6)P.apAfterHeavy={diff:cMean(afterHeavy)-cMean(afterOther),n:afterHeavy.length};
   // usual weigh-in time, last 60 days
   const wTimes=dates.filter(d=>d>=cAddDays(refDate,-60)&&d<refDate).map(d=>sums[d].weighMin).filter(v=>v!==null);
   if(wTimes.length>=7)P.weighUsual=cMedian(wTimes);
@@ -306,6 +339,7 @@ function coachForecast(all,dateKey,L,now){
     const partial=dateKey===cIso(now)&&now.getHours()<22;
     if(partial)['na','inL','outL','steps','liqCarb'].forEach(k=>{if(Number.isFinite(x[k])&&m.mean[k]!==undefined&&x[k]<m.mean[k])x[k]=NaN;});
     if(partial&&!s.late)x.late=NaN;
+    if(partial&&!(x.back===1&&now.getHours()>=17))x.back=NaN; // the day's shape isn't settled until evening
     f.partial=partial;
     let delta=m.intercept;const parts=[];
     m.feats.forEach(k=>{
@@ -315,7 +349,7 @@ function coachForecast(all,dateKey,L,now){
     });
     f.delta=delta;f.predicted=base+delta;f.range=Math.max(0.3,L.mae);f.personal=true;
     const label={na:v=>`Sodium ${cMg(v*1000)}`,inL:v=>`Fluids in ${Math.round(v*1000)} mL`,outL:v=>`Urine out ~${Math.round(v*1000)} mL`,
-      steps:v=>`${Math.round(v*1000).toLocaleString('en-US')} steps`,diu:v=>v?'Diuretic taken':'No diuretic',late:v=>v?'Late eating':'No late eating',
+      steps:v=>`${Math.round(v*1000).toLocaleString('en-US')} steps`,diu:v=>v?'Diuretic taken':'No diuretic',late:v=>v?'Late eating':'No late eating',back:v=>v?'Empty morning, most food after 3 PM':'Food spread through the day',
       liqCarb:v=>`Liquid carbs ${Math.round(v*50)} g`,dev:v=>v>0?`Weight is ${cLb(v)} lb above your 2 week norm`:`Weight is ${cLb(-v)} lb under your 2 week norm`};
     f.factors=parts.filter(p=>Math.abs(p.c)>=0.1).sort((a,b)=>Math.abs(b.c)-Math.abs(a.c))
       .map(p=>({text:`${label[p.k](p.v)}: ${cLb(p.c,true)} lb vs a typical day`,c:p.c,k:p.k}));
@@ -372,6 +406,25 @@ function coachTips(all,dateKey,now){
       add(1,fc.delta>=0.5?'warn':fc.delta<=-0.3?'good':'info','⚖️',
         `Tomorrow morning: about <b>${fc.predicted.toFixed(1)} lb</b> (${cLb(fc.delta,true)})${top?`. Biggest factor: ${cEsc(top.text.split(':')[0].toLowerCase())} (${cLb(top.c,true)} lb)`:''}. <span class="coach-sub">${src}${scope}</span>`);
     }
+    // appetite + meal timing
+    const team=typeof careTeam==='function'?careTeam():'your care team';
+    const A=P.appetite;
+    if(Number.isFinite(s.appetite)&&s.appetite<=2){
+      const often=A&&A.n7>=4&&A.low7+1>=4?` That makes ${A.low7+1} of your last ${A.n7+1} mornings with low appetite. Changes in appetite are worth mentioning to ${cEsc(team)}.`:'';
+      add(2.2,'info','🍽️',`${s.appetite===1?'No':'Low'} appetite this morning. Small, easy bites with a little protein spread through the day usually go down easier than one big meal later.${often}`);
+    } else if(!Number.isFinite(s.appetite)&&nowMin<12*60){
+      add(6.5,'info','🍽️','How is your appetite this morning? Tap one under your weight.');
+    }
+    if(A&&A.n14>=7&&A.lowPrev+2<=A.low14&&A.low14/A.n14>=0.4&&!(Number.isFinite(s.appetite)&&s.appetite<=2))
+      add(3.2,'info','📉',`Low appetite on ${A.low14} of your last ${A.n14} mornings, up from ${A.lowPrev} the two weeks before. Worth mentioning to ${cEsc(team)}.`);
+    const B=P.backload;
+    if(B&&B.diff>=0.2&&s.amKcal<100&&nowMin>=12*60&&nowMin<17*60&&s.kcal<300){
+      add(3.5,'info','🕐',`Not much eaten yet today. On your days with an empty morning and most food after 3 PM, the next morning ran about <b>${cLb(B.diff)} lb</b> heavier than on more even days (${B.n} days).${Number.isFinite(s.appetite)&&s.appetite<=2?' Even something small now counts.':' A small meal now may help even things out.'}`);
+    } else if(B&&B.diff>=0.2&&nowMin>=17*60&&coachDayShape(s)==='back'){
+      add(3.5,'info','🕐',`Most of today's food came after 3 PM. On days like this your next morning ran about ${cLb(B.diff)} lb heavier (${B.n} days).${fc&&fc.personal&&L.model&&L.model.feats.includes('back')?" Tomorrow's estimate above already includes it.":''}`);
+    }
+    if(P.apAfterHeavy&&P.apAfterHeavy.diff<=-0.5&&nowMin>=19*60)
+      add(5.8,'info','🌅',`After heavy or late evenings, your appetite the next morning tends to be lower (${P.apAfterHeavy.n} mornings).`);
     // 3. sodium pace
     if(s.naLogged){
       const left=COACH_NA_TARGET-s.na;
@@ -437,6 +490,12 @@ function coachTips(all,dateKey,now){
       add(1,nx.w-s.w>=0.5?'warn':nx.w-s.w<=-0.3?'good':'info','⚖️',`Next morning: <b>${nx.w.toFixed(1)} lb</b> (${cLb(nx.w-s.w,true)}).`);
     if(s.naLogged)add(2,s.na>COACH_NA_TARGET?'warn':'good','🧂',`Sodium: <b>${cMg(s.na)}</b> (${s.na>COACH_NA_TARGET?'over':'within'} your ${cMg(COACH_NA_TARGET)} target).`);
     if(s.kcal>0)add(3,'info','🍗',`Protein ${Math.round(s.prot)} g, carbs ${Math.round(s.carb)} g, ${Math.round(s.kcal).toLocaleString('en-US')} kcal.`);
+    const apl={1:'none',2:'low',3:'normal',4:'hungry',5:'very hungry'}[s.appetite];
+    if(apl||s.timedKcal>0){
+      const pct=k=>Math.round(k/s.timedKcal*100);
+      const shape=s.timedKcal>0?`Food timing: ${pct(s.amKcal)}% before 11 AM, ${pct(s.midKcal)}% midday, ${pct(s.pmKcal)}% after 3 PM.`:'';
+      add(3.5,'info','🍽️',`${apl?`Morning appetite: ${apl}. `:''}${shape}`);
+    }
   }
 
   // 7. swaps for salty things logged on this day (built in list + your own salty regulars)

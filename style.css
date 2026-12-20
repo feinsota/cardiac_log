@@ -1094,3 +1094,8 @@ input[id^="food-potassium"] {
 .weigh-time-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .weigh-time-row label { font-size: 11.5px; color: var(--text2); font-weight: 500; }
 .weigh-time-row input { width: 110px; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; font-size: 14px; color: var(--text); outline: none; font-family: 'Inter', sans-serif; }
+.appetite-row { margin-top: 10px; }
+.appetite-row label { display: block; font-size: 11.5px; color: var(--text2); font-weight: 500; margin-bottom: 5px; }
+.appetite-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.appetite-chips button { padding: 6px 11px; font-size: 13px; border: 1px solid var(--border-med); border-radius: 20px; background: var(--surface2); color: var(--text2); cursor: pointer; font-family: 'Inter', sans-serif; }
+.appetite-chips button.on { background: var(--primary-light); border-color: var(--primary); color: var(--primary); font-weight: 600; }
