@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261220x">
+<link rel="stylesheet" href="style.css?v=20261220y">
 </head>
 <body>
 
@@ -359,8 +359,9 @@
       <div class="section-title">
         <span class="section-title-left">Clinical Assessment — <span id="noteDate"></span></span>
         <button class="regen-btn" onclick="generateClinicalNote()">Regenerate</button>
+        <button class="regen-btn" id="aiNoteBtn" style="display:none" onclick="generateClinicalNoteAI()">♥ AI version</button>
       </div>
-      <div id="clinicalNote" class="clinical-note-output">Tap Regenerate to generate today's clinical assessment note.</div>
+      <div id="clinicalNote" class="clinical-note-output">Tap Regenerate for today's clinical assessment note (built in, free).</div>
     </div>
 
     <!-- Tomorrow prediction -->
@@ -501,20 +502,21 @@
   </button>
 </div>
 
-<script src="env.js?v=20261220x"></script>
-<script src="tips.js?v=20261220x"></script>
-<script src="coach.js?v=20261220x"></script>
-<script src="liquids.js?v=20261220x"></script>
-<script src="checkins.js?v=20261220x"></script>
-<script src="foodlib.js?v=20261220x"></script>
-<script src="mood.js?v=20261220x"></script>
-<script src="goals_lib.js?v=20261220x"></script>
-<script src="goals.js?v=20261220x"></script>
-<script src="thirst.js?v=20261220x"></script>
-<script src="paste.js?v=20261220x"></script>
-<script src="label.js?v=20261220x"></script>
-<script src="backfill.js?v=20261220x"></script>
-<script src="checklist.js?v=20261220x"></script>
-<script src="script.js?v=20261220x"></script>
+<script src="env.js?v=20261220y"></script>
+<script src="tips.js?v=20261220y"></script>
+<script src="coach.js?v=20261220y"></script>
+<script src="liquids.js?v=20261220y"></script>
+<script src="checkins.js?v=20261220y"></script>
+<script src="foodlib.js?v=20261220y"></script>
+<script src="mood.js?v=20261220y"></script>
+<script src="goals_lib.js?v=20261220y"></script>
+<script src="goals.js?v=20261220y"></script>
+<script src="thirst.js?v=20261220y"></script>
+<script src="clinnote.js?v=20261220y"></script>
+<script src="paste.js?v=20261220y"></script>
+<script src="label.js?v=20261220y"></script>
+<script src="backfill.js?v=20261220y"></script>
+<script src="checklist.js?v=20261220y"></script>
+<script src="script.js?v=20261220y"></script>
 </body>
 </html>

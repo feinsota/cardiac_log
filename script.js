@@ -463,8 +463,11 @@ function restoreState(raw){
   if(state.labs){
     const L=state.labs;
     const flds=['k','na','cr','bnp','tsh','ft4'];
+    // exact field ids (BNP, TSH and FT4 are all caps; building the id from the key missed them,
+    // so those labs didn't come back into the form and the next save blanked them)
+    const LAB_IDS={k:'labK',na:'labNa',cr:'labCr',bnp:'labBNP',tsh:'labTSH',ft4:'labFT4'};
     flds.forEach(f=>{
-      const key='lab'+f.charAt(0).toUpperCase()+f.slice(1);
+      const key=LAB_IDS[f];
       const el=document.getElementById(key);
       if(el&&L[f])el.value=L[f];
     });
@@ -1641,7 +1644,14 @@ function updateProgressTab(){
 // ════════════════════════════════════════════════════════════════════════
 // CLINICAL NOTE — case context comes from the on-device profile
 // ════════════════════════════════════════════════════════════════════════
+// Built-in note (free, no AI): clinnote.js. The AI version is optional when a key is saved.
 function generateClinicalNote(){
+  const noteEl=document.getElementById('clinicalNote');if(!noteEl)return;
+  try{noteEl.textContent=buildClinicalNote(currentDate);}
+  catch(e){console.error('Built-in note failed',e);noteEl.textContent='The built-in note hit a problem: '+((e&&e.message)||e)+'. Screenshot this for Claude.';}
+  const ai=document.getElementById('aiNoteBtn');if(ai)ai.style.display=apiKey?'':'none';
+}
+function generateClinicalNoteAI(){
   const all=getAllDays();
   const today=loadDayData(currentDate);
   const noteEl=document.getElementById('clinicalNote');if(!noteEl)return;
@@ -1698,7 +1708,7 @@ PLAN: numbered, actionable, specific to today's data. Include diuretic guidance,
 350–500 words. Attending-level precision.`;
 
   if(!apiKey){
-    noteEl.textContent=generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,totalOutMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents);
+    noteEl.textContent=buildClinicalNote(currentDate);
     return;
   }
   fetch('https://api.anthropic.com/v1/messages',{
@@ -1711,9 +1721,9 @@ PLAN: numbered, actionable, specific to today's data. Include diuretic guidance,
     if(r.ok&&text&&text.text){noteEl.textContent=text.text;return;}
     // the AI service said no: say why, and give the built-in note instead of a dead end
     const why=clinicalNoteWhy(r.status,data);
-    noteEl.textContent=`AI note unavailable: ${why}\nShowing the built-in note instead.\n\n`+generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,totalOutMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents);
+    noteEl.textContent=`AI note unavailable: ${why}\nShowing the built-in note instead.\n\n`+buildClinicalNote(currentDate);
   }).catch(e=>{
-    noteEl.textContent=`AI note unavailable: couldn't reach the AI service (${(e&&e.message)||'no connection'}).\nShowing the built-in note instead.\n\n`+generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,totalOutMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents);
+    noteEl.textContent=`AI note unavailable: couldn't reach the AI service (${(e&&e.message)||'no connection'}).\nShowing the built-in note instead.\n\n`+buildClinicalNote(currentDate);
   });
 }
 
