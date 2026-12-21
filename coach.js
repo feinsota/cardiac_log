@@ -11,10 +11,26 @@ const COACH_MIN_PAIRS=40;            // day→next-morning pairs needed before t
 const COACH_LATE_MIN=20*60;          // "late" eating = 8 PM or later
 const COACH_LATE_NAME=/snack|late|night|dessert|midnight/i;
 // 0 = direction left to your data (evening vs morning dosing can go either way)
-const COACH_SIGNS={na:1,na1:1,naEve:1,inL:1,eveIn:1,outL:-1,steps:-1,diu:-1,loop:-1,metol:-1,diuEve:0,late:1,back:1,liqCarb:1,carb:1,bm:-1,dev:-1,mom:0};
-const COACH_FEATS=['na','na1','naEve','inL','eveIn','outL','steps','diu','loop','metol','diuEve','late','back','liqCarb','carb','bm','dev','mom'];
+const COACH_SIGNS={na:1,na1:1,naEve:1,inL:1,eveIn:1,outL:-1,steps:-1,diu:-1,loop:-1,metol:-1,diuEve:0,diuNight:-1,late:1,back:1,liqCarb:1,carb:1,bm:-1,dev:-1,mom:0};
+const COACH_FEATS=['na','na1','naEve','inL','eveIn','outL','steps','diu','loop','metol','diuNight','late','back','liqCarb','carb','bm','dev','mom'];
 // Loop diuretic oral equivalents (furosemide 40 mg ≈ torsemide 20 mg ≈ bumetanide 1 mg), in units of furosemide 40 mg.
 const COACH_LOOP_EQ={furosemide:1/40,lasix:1/40,torsemide:1/20,demadex:1/20,soaanz:1/20,bumetanide:1,bumex:1};
+// How long each diuretic works after an oral dose (hours): when it starts and how long it lasts.
+// Typical label values; the effect is front loaded (most of it in the first few hours).
+const COACH_DIU_PK={furosemide:{on:0.5,dur:6},lasix:{on:0.5,dur:6},torsemide:{on:1,dur:8},demadex:{on:1,dur:8},soaanz:{on:1,dur:8},
+  bumetanide:{on:0.5,dur:5},bumex:{on:0.5,dur:5},metolazone:{on:1,dur:18},zaroxolyn:{on:1,dur:18},
+  hydrochlorothiazide:{on:2,dur:12},hctz:{on:2,dur:12},chlorthalidone:{on:2,dur:24},spironolactone:{on:2,dur:24},eplerenone:{on:2,dur:24}};
+const COACH_NIGHT_START=18*60, COACH_WEIGH_NEXT=24*60+7*60+30; // effect after 6 PM and before a 7:30 AM weigh-in isn't refilled by drinking
+// Share of one dose's effect that lands between 6 PM and tomorrow's weigh-in.
+function coachDiuNightShare(doseMin,drug){
+  const pk=COACH_DIU_PK[drug]||{on:1,dur:6};
+  if(doseMin<4*60)doseMin+=24*60;                 // a dose after midnight belongs to tonight
+  const a=doseMin+pk.on*60,b=a+pk.dur*60,peak=a+(b-a)*0.2;
+  const dens=t=>t<a||t>b?0:t<=peak?(t-a)/(peak-a):(b-t)/(b-peak); // rises fast, tapers off
+  let tot=0,night=0;
+  for(let t=a;t<=b;t+=5){const d=dens(t);tot+=d;if(t>=COACH_NIGHT_START&&t<=COACH_WEIGH_NEXT)night+=d;}
+  return tot?night/tot:0;
+}
 const COACH_DAYNAMES=['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'];
 
 // ── small helpers ──
@@ -46,7 +62,7 @@ function coachShortName(name){const s=String(name||'').trim().replace(/\s+/g,' '
 // ── one day, boiled down to the numbers the coach uses ──
 function coachDaySummary(day){
   const out={checkin:{},loopEq:0,metol:false,appetite:NaN,amKcal:0,midKcal:0,pmKcal:0,timedKcal:0,weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
-    steps:0,diuTaken:false,diuKnown:false,diuMin:null,liqCarb:0,late:false,lateKnown:false,lateMin:null,
+    steps:0,diuTaken:false,diuKnown:false,diuMin:null,diuDoses:[],diuNight:0,diuNightKnown:true,liqCarb:0,late:false,lateKnown:false,lateMin:null,
     eveOz:0,timedFluids:false,foods:[],foodsMissingNa:0,weightPrior:NaN,naEve:0,naEveKnown:false,bms:NaN};
   if(!day||typeof day!=='object')return out;
   const w=cNum(day.weightAM);if(w>=50&&w<=700)out.w=w;
@@ -104,6 +120,10 @@ function coachDaySummary(day){
       if(COACH_LOOP_EQ[drug])out.loopEq+=cPos(d.dose)*COACH_LOOP_EQ[drug];
       if(drug==='metolazone'||drug==='zaroxolyn')out.metol=true;
       out.diuTaken=true;const t=cMin(d.time);if(t!==null)out.diuMin=out.diuMin===null?t:Math.min(out.diuMin,t);
+      // how much of this dose works overnight, in furosemide 40 mg units (metolazone counts as 1)
+      const eq=COACH_LOOP_EQ[drug]?cPos(d.dose)*COACH_LOOP_EQ[drug]:(drug==='metolazone'||drug==='zaroxolyn')?1:0.5;
+      if(t===null)out.diuNightKnown=false;
+      else{const sh=coachDiuNightShare(t,drug);out.diuNight+=eq*sh;out.diuDoses.push({drug:String(d.drug).trim(),dose:cPos(d.dose),min:t,share:sh});}
     }
   });
   out.diuKnown=out.diuTaken||!!day.noDiureticsToday;
@@ -133,6 +153,7 @@ function coachFeatures(s,dev,prev){
     loop:s.diuKnown?s.loopEq:NaN,                          // dose intensity, furosemide 40 mg units
     metol:s.diuKnown?(s.metol?1:0):NaN,
     diuEve:s.diuTaken&&s.diuMin!==null?(s.diuMin>=16*60?1:0):NaN,
+    diuNight:s.diuKnown?(s.diuTaken?(s.diuNightKnown?s.diuNight:NaN):0):NaN, // diuretic effect landing between 6 PM and the weigh-in
     outL:s.outLogged?s.outMl/1000:NaN,
     steps:s.steps>0?s.steps/1000:NaN,
     diu:s.diuKnown?(s.diuTaken?1:0):NaN,
@@ -417,7 +438,7 @@ function coachForecast(all,dateKey,L,now){
     const label={na:v=>`Sodium ${cMg(v*1000)}`,inL:v=>`Fluids in ${Math.round(v*1000)} mL`,outL:v=>`Urine out ~${Math.round(v*1000)} mL`,
       steps:v=>`${Math.round(v*1000).toLocaleString('en-US')} steps`,diu:v=>v?'Diuretic taken':'No diuretic',late:v=>v?'Late eating':'No late eating',back:v=>v?'Empty morning, most food after 3 PM':'Food spread through the day',
       liqCarb:v=>`Liquid carbs ${Math.round(v*50)} g`,na1:v=>`Yesterday's sodium ${cMg(v*1000)}`,eveIn:v=>`Fluids after 6 PM ${Math.round(v*1000)} mL`,
-      loop:v=>`Diuretic dose (${(v*40).toFixed(0)} mg furosemide equivalent)`,metol:v=>v?'Metolazone taken':'No metolazone',diuEve:v=>v?'Evening diuretic dose':'Daytime diuretic dose',dev:v=>v>0?`Weight is ${cLb(v)} lb above your 2 week norm`:`Weight is ${cLb(-v)} lb under your 2 week norm`,naEve:v=>`Sodium after 6 PM ${cMg(v*1000)}`,carb:v=>`Carbs ${Math.round(v*100)} g`,bm:v=>`${v} bowel movement${v===1?'':'s'}`,mom:v=>`Today ${cLb(v,true)} lb vs yesterday`};
+      loop:v=>`Diuretic dose (${(v*40).toFixed(0)} mg furosemide equivalent)`,metol:v=>v?'Metolazone taken':'No metolazone',diuEve:v=>v?'Evening diuretic dose':'Daytime diuretic dose',diuNight:v=>coachDiuNightLabel(s,v),dev:v=>v>0?`Weight is ${cLb(v)} lb above your 2 week norm`:`Weight is ${cLb(-v)} lb under your 2 week norm`,naEve:v=>`Sodium after 6 PM ${cMg(v*1000)}`,carb:v=>`Carbs ${Math.round(v*100)} g`,bm:v=>`${v} bowel movement${v===1?'':'s'}`,mom:v=>`Today ${cLb(v,true)} lb vs yesterday`};
     f.factors=parts.filter(p=>Math.abs(p.c)>=0.1).sort((a,b)=>Math.abs(b.c)-Math.abs(a.c))
       .map(p=>({text:`${label[p.k](p.v)}: ${cLb(p.c,true)} lb vs a typical day`,c:p.c,k:p.k}));
   } else {
@@ -430,6 +451,8 @@ function coachForecast(all,dateKey,L,now){
     const net=Math.round(s.inOz*29.5735)-s.outMl;
     if(net>800)add(0.3,`Net fluid about +${net} mL: mild retention`,'inL');
     else if(net<-500)add(-0.3,`Net fluid about ${net} mL: good diuresis`,'outL');
+    if(s.diuKnown&&!s.diuTaken)add(0.5,'No diuretic today: kidneys usually clear less fluid overnight','diu');
+    else if(s.diuTaken&&s.diuNight>=0.4)add(-0.3,'Diuretic working overnight: more fluid gone by the morning weigh-in','diuNight');
     const st=s.steps;
     if(st>=12000)add(-0.4,`${st.toLocaleString('en-US')} steps (very active)`,'steps');
     else if(st>=8000)add(-0.3,`${st.toLocaleString('en-US')} steps (active)`,'steps');
@@ -1027,7 +1050,11 @@ function coachHFNotes(all,dateKey,f,L){
   else if(s.naLogged&&s.na<=COACH_NA_TARGET&&prev&&prev.naLogged&&prev.na>2000)add(2,`Lower salt today after a salty yesterday. Some of yesterday's retained water may still be leaving, which can show as a drop over the next day or two.`);
   // diuretic
   if(s.diuKnown&&!s.diuTaken)add(1,'No diuretic today. Without it the kidneys usually clear less fluid overnight, so the morning number tends to run higher.');
-  else if(s.diuTaken&&s.diuMin!==null&&s.diuMin>=16*60)add(2.5,`Diuretic taken at ${cClock(s.diuMin)}. Loop diuretics do most of their work over the next several hours, so much of tonight's fluid loss lands before the morning weigh-in (often with more bathroom trips overnight).`);
+  else if(s.diuTaken&&s.diuDoses.length){
+    const parts=s.diuDoses.map(d=>`${d.drug} ${fmtDose(d.dose)} mg at ${cClock(d.min)} (about ${Math.round(d.share*100)}% of its effect lands between 6 PM and your weigh-in)`);
+    const night=s.diuDoses.some(d=>d.share>=0.4);
+    add(night?2.5:3.2,`${parts.join('; ')}. ${night?'Fluid it removes overnight isn\'t replaced by drinking before you weigh, so it pulls tomorrow\'s number down, usually with more bathroom trips tonight.':'Most of its effect happens during the day, and drinking later can replace some of that fluid before morning.'}`);
+  }
   if(s.metol)add(1.5,'Metolazone adds to a loop diuretic\'s effect, so a bigger drop than usual is possible. Your care team usually watches potassium and sodium closely when it\'s used.');
   if(!s.diuKnown)add(3,'No diuretic logged for today, so the range is wider.');
   // intake / output balance
@@ -1078,6 +1105,7 @@ const COACH_WHY={
   loop:'a bigger dose clears more fluid',
   metol:'metolazone strengthens the loop diuretic',
   diuEve:'when the dose lands changes how much fluid is gone by morning',
+  diuNight:'fluid the diuretic removes overnight isn\'t replaced by drinking before you weigh',
   late:'food eaten late is still in the gut at weigh-in',
   back:'most food late in the day is still in the gut at weigh-in',
   liqCarb:'sugary drinks add both fluid and stored carbs',
@@ -1113,7 +1141,7 @@ function coachForecastWhy(all,dateKey,f,L,now){
       else if(ratio>=1.15)out.range.push(`Your mornings have been swingier than usual the last two weeks (typical miss ${L.scaleNow.toFixed(2)} lb vs ${L.scaleUsual.toFixed(2)} usually), so the band is wider.`);
       else out.range.push('Your last two weeks have been about as steady as usual.');
     }
-    const lab={na:'sodium',na1:'yesterday\'s sodium',naEve:'evening sodium',inL:'fluid intake',eveIn:'drink times',outL:'urine output',steps:'steps',diu:'diuretic',loop:'diuretic dose',metol:'metolazone',diuEve:'diuretic time',late:'meal times',back:'meal times',liqCarb:'drinks',carb:'carbs',bm:'bowel movements',mom:'yesterday\'s weight'};
+    const lab={na:'sodium',na1:'yesterday\'s sodium',naEve:'evening sodium',inL:'fluid intake',eveIn:'drink times',outL:'urine output',steps:'steps',diu:'diuretic',loop:'diuretic dose',metol:'metolazone',diuEve:'diuretic time',diuNight:'diuretic time',late:'meal times',back:'meal times',liqCarb:'drinks',carb:'carbs',bm:'bowel movements',mom:'yesterday\'s weight'};
     const miss=[...new Set((f.missing||[]).map(k=>lab[k]).filter(Boolean))];
     if(miss.length)out.range.push(`Wider because ${miss.slice(0,4).join(', ')} ${miss.length>1?'aren\'t':'isn\'t'} logged today; logging ${miss.length>1?'them':'it'} tightens the range.`);
     if(f.partial)out.range.push('Before 8 PM, the rest of today is assumed to be typical, so the range will settle as you log.');
@@ -1138,6 +1166,13 @@ function coachForecastWhy(all,dateKey,f,L,now){
       if(save>=0.15)out.habits.push(`Your usual day is about ${cMg(naUsual)} of sodium. Bringing it to 1,500 mg is worth about ${cLb(-save,true)} lb over the next two mornings on your log.`);}
   }
   return out;
+}
+function fmtDose(n){return Number.isInteger(n)?String(n):String(+n.toFixed(2));}
+function coachDiuNightLabel(s,v){
+  if(!s||!s.diuDoses||!s.diuDoses.length)return v>0?'Diuretic working overnight':'No diuretic effect overnight';
+  const d=s.diuDoses.map(x=>`${x.drug} ${fmtDose(x.dose)} mg at ${cClock(x.min)}`).join(' + ');
+  const pct=Math.round(Math.max(...s.diuDoses.map(x=>x.share))*100);
+  return `${d}, about ${pct}% of it overnight`;
 }
 function coachTypicalDelta(L){return cMedian(L.pairs.slice(-60).map(p=>p.y));}
 function coachUsualLateSnack(L){
