@@ -534,7 +534,7 @@ function restoreState(raw){
       if(f.folate)setFoodField(fid,'folate',f.folate);
       if(f.fluidMode){document.getElementById('food-fluidmode-'+fid).value=f.fluidMode;document.getElementById('food-fluidoz-'+fid).value=f.fluidOz||'';}
       updateFoodFluid(fid);
-      if(f.est){fdiv.dataset.est=f.est;const cb=document.getElementById('food-conf-'+fid);if(cb){cb.textContent='estimate';cb.className='conf-badge conf-med';}const nb=document.getElementById('food-note-'+fid);if(nb)nb.textContent=String(f.est).replace(/^filled in: /,'Filled in from ');}
+      if(f.est){fdiv.dataset.est=f.est;const cb=document.getElementById('food-conf-'+fid);if(cb){cb.textContent=/^macros/.test(f.est)?'macros est.':'estimate';cb.className='conf-badge conf-med';}const nb=document.getElementById('food-note-'+fid);if(nb)nb.textContent=String(f.est).replace(/^macros filled in: /,'Carbs, protein and fat filled in from ').replace(/^filled in: /,'Filled in from ');}
       if(f.kcal||f.sod){document.getElementById('food-result-'+fid)?.classList.add('show');}
       if(f.carb||f.prot||f.fat||f.sugar||f.potassium){document.getElementById('food-macros-'+fid)?.classList.add('show');}
     });
