@@ -70,3 +70,107 @@ function openThirstHelp(){
   el.style.display='';
   el.innerHTML=`<div class="fl-card"><div class="fl-head"><b>Thirsty after your diuretic?</b><span></span><button type="button" class="fl-x" onclick="document.getElementById('thirstSheet').style.display='none'" aria-label="Close">×</button></div>${thirstHTML()}</div>`;
 }
+
+// ════════════════════════════════════════════════════════════════════════
+// DIURETIC NOT WORKING TONIGHT? (free, no API)
+// Measures tonight's response the way a clinician would: urine logged since
+// the dose, compared with your usual output over the same hours after a dose
+// (from your own history, same window), plus the likely reasons in your log
+// (salt, timing, missed doses, swollen belly, pain pills) and safe steps.
+// It never suggests an extra dose on its own: it shows YOUR care team's plan
+// (saved here once, in your profile) and when to call.
+// ════════════════════════════════════════════════════════════════════════
+const DIU_WINDOW_H=6; // compare the first 6 hours after a dose
+function diuDayOutputs(day){
+  return (Array.isArray(day&&day.outputs)?day.outputs:[]).map(o=>({min:cMin(o&&o.time),ml:cPos(o&&o.vol)})).filter(o=>o.min!==null&&o.ml>0);
+}
+// mL logged within [dose, dose+hours], counting voids after midnight as later the same night
+function diuOutAfter(day,doseMin,hours){
+  const end=doseMin+hours*60;
+  return diuDayOutputs(day).reduce((s,o)=>{let m=o.min;if(m<doseMin&&m<6*60)m+=24*60;return m>=doseMin&&m<=end?s+o.ml:s;},0);
+}
+function diuResponse(all,dateKey,now){
+  const day=all[dateKey];const s=coachDaySummary(day);
+  if(!s.diuTaken||!s.diuDoses.length)return{taken:s.diuTaken,known:s.diuKnown};
+  const dose=s.diuDoses.reduce((a,b)=>a.min>=b.min?a:b);           // the latest dose is the one in question tonight
+  const nowMin=dateKey===cIso(now)?now.getHours()*60+now.getMinutes():24*60;
+  const hrs=Math.max(0,(nowMin-dose.min)/60);
+  const h=Math.min(DIU_WINDOW_H,hrs);
+  const out=diuOutAfter(day,dose.min,h);
+  // your usual output in the same number of hours after a dose (last 60 days with timed voids)
+  const past=[];
+  for(let k=1;k<=60;k++){
+    const d=cAddDays(dateKey,-k);const pd=all[d];if(!pd)continue;
+    const ps=coachDaySummary(pd);if(!ps.diuDoses.length||!diuDayOutputs(pd).length)continue;
+    const pdose=ps.diuDoses.reduce((a,b)=>a.min>=b.min?a:b);
+    past.push(diuOutAfter(pd,pdose.min,h));
+  }
+  const usual=past.length>=5?cMedian(past):NaN;
+  return{taken:true,known:true,dose,hrs,h,out,usual,n:past.length,ratio:usual>0?out/usual:NaN,voids:diuDayOutputs(day).length,s};
+}
+function diuReasons(all,dateKey,r){
+  const s=r.s||coachDaySummary(all[dateKey]);const prev=coachDaySummary(all[cAddDays(dateKey,-1)]);
+  const out=[];
+  if(r.hrs!==undefined&&r.hrs<2)out.push(`It's only been ${r.hrs<1?Math.round(r.hrs*60)+' minutes':r.hrs.toFixed(1)+' hours'} since the dose. Most loop diuretics start in 30 to 60 minutes and peak around 1 to 2 hours, so it may just be early.`);
+  if(s.naLogged&&s.na>2300)out.push(`Today's sodium is ${Math.round(s.na).toLocaleString('en-US')} mg. A salty day blunts the diuretic: the kidneys hold on to salt, and water stays with it.`);
+  else if(prev.naLogged&&prev.na>2500)out.push(`Yesterday's sodium was ${Math.round(prev.na).toLocaleString('en-US')} mg, which can still blunt today's response.`);
+  const c=(typeof dayCheckin!=='undefined'&&dayCheckin)||s.checkin||{};
+  if(parseInt(c.evBelly,10)>=3||parseInt(c.amBelly,10)>=3||parseInt(c.evFull,10)===2)out.push('Your belly is bloated or you fill up fast. When the gut is swollen with fluid, pills can be absorbed less well, which weakens oral diuretics. This is worth telling your care team about.');
+  let missed=0;for(let k=1;k<=3;k++){const ps=coachDaySummary(all[cAddDays(dateKey,-k)]);if(ps.diuKnown&&!ps.diuTaken)missed++;}
+  if(missed)out.push(`A diuretic was missed on ${missed} of the last 3 days, so there may be more fluid to clear than one dose handles.`);
+  out.push('Ibuprofen (Advil, Motrin), naproxen (Aleve) and similar pain relievers make diuretics work less well. If you took one recently, mention it to your care team.');
+  if(parseInt(c.evDizzy,10)>=2)out.push('You\'re lightheaded today. A low response with dizziness can mean blood pressure or fluid is already low; that\'s a reason to call, not to push harder.');
+  return out;
+}
+function diuHelpHTML(){
+  const all=getAllDays();try{all[currentDate]={...(all[currentDate]||{}),...collectState()};}catch(e){}
+  const now=new Date();const r=diuResponse(all,currentDate,now);
+  const team=typeof coachTeam==='function'?coachTeam():'your care team';
+  const s=coachDaySummary(all[currentDate]);const prev=coachDaySummary(all[cAddDays(currentDate,-1)]);
+  const alertLb=(typeof PROFILE!=='undefined'&&PROFILE.alertGainLb)||2;
+  const c=(typeof dayCheckin!=='undefined'&&dayCheckin)||{};
+  const urgent=[];
+  if(parseInt(c.evBreath,10)>=3)urgent.push(parseInt(c.evBreath,10)===4?'you can\'t lie flat to breathe':'you need extra pillows to breathe');
+  if(Number.isFinite(s.w)&&Number.isFinite(prev.w)&&s.w-prev.w>=alertLb)urgent.push(`you're up ${(s.w-prev.w).toFixed(1)} lb since yesterday`);
+  if(Number.isFinite(s.w)&&typeof hasDryTarget==='function'&&hasDryTarget()&&s.w>DRY_HIGH+2)urgent.push(`you're ${(s.w-DRY_HIGH).toFixed(1)} lb over your dry weight range`);
+  let status;
+  if(!r.taken)status=`<div class="label-note"><b>No diuretic logged today.</b> If you took it, add it on the Vitals tab with the time so this can check the response. If you missed it, follow your care team's instructions for missed doses; don't double up unless they've told you to.</div>`;
+  else if(!r.dose)status=`<div class="label-note">Add the time you took your diuretic so this can compare tonight's response with your usual.</div>`;
+  else{
+    const rows=`${cEsc(r.dose.drug)} ${r.dose.dose} mg at ${cClock(r.dose.min)}, ${r.hrs<1?Math.round(r.hrs*60)+' minutes':r.hrs.toFixed(1)+' hours'} ago. Urine logged since then: <b>${Math.round(r.out).toLocaleString('en-US')} mL</b>`;
+    const cmp=Number.isFinite(r.usual)?` vs your usual <b>${Math.round(r.usual).toLocaleString('en-US')} mL</b> in the same ${r.h.toFixed(1)} hours after a dose (from ${r.n} days)`:'. Log your voids with times for a few days and this will compare with your usual.';
+    const verdict=!Number.isFinite(r.ratio)?'':r.hrs<2?' It\'s still early.':r.ratio<0.5?' <b>That\'s well below your usual.</b>':r.ratio<0.8?' That\'s a bit below your usual.':' That\'s about your usual, so it may be working fine.';
+    status=`<div class="label-note">${rows}${cmp}.${verdict}</div>`;
+  }
+  const urgentHTML=urgent.length?`<div class="mood-alert"><b>Call ${cEsc(team)} tonight</b> (after hours line if it's late): ${cEsc(urgent.join('; '))}, and your diuretic doesn't seem to be working. Call 911 if you're struggling to breathe, have chest pain or feel faint.</div>`:'';
+  const reasons=r.taken?diuReasons(all,currentDate,r):[];
+  const plan=(typeof PROFILE!=='undefined'&&PROFILE.diuPlan)||'';
+  return `${urgentHTML}${status}
+    ${reasons.length?`<div class="fl-q">Possible reasons, from your log</div><ul class="thirst-list">${reasons.map(t=>`<li>${cEsc(t)}</li>`).join('')}</ul>`:''}
+    <div class="fl-q">What helps tonight</div><ul class="thirst-list">
+      ${parseInt(c.evBreath,10)>=2?'<li>Rest with your head propped up as much as you need to breathe comfortably, and your legs raised on a pillow if you can. Don\'t lie flat if it makes breathing harder.</li>':'<li>Lie down with your legs up for an hour or two. Lying down improves blood flow to the kidneys and often helps a diuretic work.</li>'}
+      <li>No more salt tonight, and keep drinks to small sips.</li>
+      <li>Keep logging each void with its time, so you and your care team can see the response.</li>
+      <li>Don't take an extra dose unless your care team's plan says to. If it does, follow it exactly.</li>
+      <li>Weigh tomorrow at your usual time; that number tells the most.</li>
+    </ul>
+    <div class="fl-q">Call ${cEsc(team)}</div><ul class="thirst-list">
+      <li>Tonight: breathing harder lying down, needing more pillows, or weight at your ${alertLb} lb call threshold.</li>
+      <li>Tomorrow: if the response stays low for 2 nights in a row, or swelling and weight keep climbing. The dose or type of diuretic may need adjusting.</li>
+      <li>Call 911 for severe shortness of breath, chest pain or fainting.</li>
+    </ul>
+    <div class="fl-q">Your care team's instructions for this</div>
+    <textarea id="diuPlanInput" class="mood-note" rows="3" placeholder="e.g. If weight is up 2 lb or the diuretic isn't working, take an extra 20 mg torsemide and call the HF nurse line">${cEsc(plan)}</textarea>
+    <button type="button" class="avoid-save" onclick="saveDiuPlan()">Save my plan</button>
+    <div class="avoid-help">Write it the way your care team gave it to you. It's saved in your profile and backups and shown here whenever you open this.</div>`;
+}
+function saveDiuPlan(){
+  const v=(document.getElementById('diuPlanInput')||{}).value||'';
+  if(saveProfile({...PROFILE,diuPlan:v.trim().slice(0,1000)})&&typeof showToast==='function')showToast('Plan saved');
+}
+function openDiuHelp(){
+  let el=document.getElementById('diuSheet');
+  if(!el){el=document.createElement('div');el.id='diuSheet';el.className='fl-sheet';el.addEventListener('click',ev=>{if(ev.target===el)el.style.display='none';});document.body.appendChild(el);}
+  el.style.display='';
+  el.innerHTML=`<div class="fl-card"><div class="fl-head"><b>Diuretic not working tonight?</b><span></span><button type="button" class="fl-x" onclick="document.getElementById('diuSheet').style.display='none'" aria-label="Close">×</button></div>${diuHelpHTML()}</div>`;
+}

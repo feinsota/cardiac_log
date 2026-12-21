@@ -260,12 +260,12 @@ function downloadText(text,filename,type){
 function defaultProfile(){
   return{version:1,headline:'',patientBlock:'',caseSummary:'',standingAssessment:'',standingPlan:'',reportChecklist:'',
     dryLow:null,dryHigh:null,careTeam:'care team',alertGainLb:2,
-    avoidFoods:'beef, pork, lamb, ground turkey, ground chicken, tofu, bean sprouts, broccoli, cauliflower, kale, spinach, asparagus, oatmeal, bananas, shellfish, chickpeas, eggs on their own',avoidOk:'bacon',avoidSeeded:2};
+    diuPlan:'',avoidFoods:'beef, pork, lamb, ground turkey, ground chicken, tofu, bean sprouts, broccoli, cauliflower, kale, spinach, asparagus, oatmeal, bananas, shellfish, chickpeas, eggs on their own',avoidOk:'bacon',avoidSeeded:2};
 }
 function normalizeProfile(p){
   const d=defaultProfile();
   if(!p||typeof p!=='object'||Array.isArray(p))return d;
-  ['headline','patientBlock','caseSummary','standingAssessment','standingPlan','reportChecklist','careTeam','avoidFoods','avoidOk'].forEach(k=>{
+  ['headline','patientBlock','caseSummary','standingAssessment','standingPlan','reportChecklist','careTeam','avoidFoods','avoidOk','diuPlan'].forEach(k=>{
     if(typeof p[k]==='string')d[k]=p[k];
   });
   if(!d.careTeam.trim())d.careTeam='care team';
@@ -335,7 +335,7 @@ function saveProfileFromForm(){
   const lo=v('pfDryLow').trim(),hi=v('pfDryHigh').trim();
   if((lo||hi)&&!(parseFloat(lo)<parseFloat(hi))){alert('Dry weight: the low number must be smaller than the high number (or leave both blank).');return;}
   const ok=saveProfile({headline:v('pfHeadline'),patientBlock:v('pfPatientBlock'),caseSummary:v('pfCaseSummary'),
-    standingAssessment:v('pfAssessment'),standingPlan:v('pfPlan'),reportChecklist:v('pfChecklist'),dryLow:lo,dryHigh:hi,careTeam:v('pfCareTeam'),alertGainLb:v('pfAlertGain'),avoidFoods:PROFILE.avoidFoods,avoidOk:PROFILE.avoidOk});
+    standingAssessment:v('pfAssessment'),standingPlan:v('pfPlan'),reportChecklist:v('pfChecklist'),dryLow:lo,dryHigh:hi,careTeam:v('pfCareTeam'),alertGainLb:v('pfAlertGain'),avoidFoods:PROFILE.avoidFoods,avoidOk:PROFILE.avoidOk,diuPlan:PROFILE.diuPlan});
   if(ok){fillProfileForm();drawWeightChart();updateProgressTab();showToast('✓ Profile saved on this phone');}
 }
 

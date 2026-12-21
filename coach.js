@@ -620,6 +620,13 @@ function coachTips(all,dateKey,now){
       add(isToday?4.5:4,'info','🔁',`<b>${cEsc(coachShortName(reg.name))}</b> averages <b>${cMg(reg.sod)}</b> for you (${reg.count} times). A half portion or a lower salt version would help.`);}
   });
 
+  // diuretic response tonight vs your usual (needs voids logged with times; see thirst.js)
+  if(isToday&&typeof diuResponse==='function'){
+    try{const r=diuResponse(all,dateKey,now);
+      if(r.dose&&r.hrs>=3&&r.n>=5&&Number.isFinite(r.ratio)&&r.ratio<0.5)
+        add(0.8,'warn','🚱',`Your diuretic response looks low tonight: about <b>${Math.round(r.out).toLocaleString('en-US')} mL</b> in the ${r.h.toFixed(1)} hours since your ${cClock(r.dose.min)} dose, vs your usual <b>${Math.round(r.usual).toLocaleString('en-US')} mL</b>. <button class="coach-link" onclick="openDiuHelp()">What to do</button>`);
+    }catch(e){console.warn('Diuretic response check failed',e);}
+  }
   tips.sort((a,b)=>a.pri-b.pri);
   // personal tips first, then rotating library tips fill the rest
   const maxAll=isToday?6:4,maxPersonal=isToday?4:3;
