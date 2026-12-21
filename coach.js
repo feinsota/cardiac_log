@@ -1312,6 +1312,8 @@ function coachCheckinTips(s,prevS,add,team,nowMin,isToday){
     if(s.kcal>0&&s.kcal<800)ctx.push('eating lightly');
     add(g.dizzy===3?1:2.2,g.dizzy===3?'warn':'info','💫',`Lightheadedness can come from blood pressure running low or more fluid coming off than usual${ctx.length?` (today had ${ctx.join(', ')})`:''}. Stand up slowly and sit down if you feel faint. Let ${cEsc(team)} know${g.dizzy===3?' soon':''}, and call 911 if you faint or have chest pain.`);
   }
+  const thirst=parseInt(s.checkin&&s.checkin.evThirst,10);
+  if(thirst>=2)add(g.dizzy>=2?0.9:2.4,g.dizzy>=2?'warn':'info','🥤',`${thirst===3?'Very thirsty':'Thirsty'} tonight${g.dizzy>=2?' and lightheaded':''}. ${g.dizzy>=2?`Together those can mean more fluid came off than your body can spare: drink a normal glass, stand up slowly, and call ${cEsc(team)}.`:'Thirst after a diuretic is common; sip a few ounces and use mouth care rather than drinking back what you voided.'} The evening check-in shows what your numbers say.`);
   if(g.feel>=3||g.energy===3)add(2.5,'info','📝',`Feeling ${g.energy===3?'exhausted':'worse than usual'} tonight is worth noting. New or worsening fatigue, especially with weight gain or breathing changes, is something to tell ${cEsc(team)} about.`);
   if(g.breath===1&&cong.length===0&&!(g.dizzy>=2)&&!(g.feel>=3)&&g.energy!==3)
     add(5,'good','🌙','Evening check-in looks steady: breathing fine lying flat, and no build up signs compared with this morning.');

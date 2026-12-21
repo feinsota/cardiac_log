@@ -14,10 +14,11 @@ const CHECKIN_Q={
   evLegs:{label:'Ankles and legs now',opts:['No swelling','Mild','Moderate','A lot'],vs:'amLegs'},
   evFull:{label:'Getting full quickly when you eat?',opts:['No','Yes']},
   evEnergy:{label:'Energy',opts:['Normal','Tired','Exhausted']},
-  evDizzy:{label:'Lightheaded or dizzy today?',opts:['No','A little','Yes']}
+  evDizzy:{label:'Lightheaded or dizzy today?',opts:['No','A little','Yes']},
+  evThirst:{label:'Thirsty or dry mouth?',opts:['No','A little','Very']}
 };
 const CHECKIN_AM=['amBelly','amLegs'];
-const CHECKIN_EV=['evFeel','evBreath','evBelly','evLegs','evFull','evEnergy','evDizzy'];
+const CHECKIN_EV=['evFeel','evBreath','evBelly','evLegs','evFull','evEnergy','evDizzy','evThirst'];
 let dayCheckin={};
 
 function checkinVal(c,k){const v=parseInt(c&&c[k],10);return v>=1?v:NaN;}
@@ -53,7 +54,8 @@ function renderCheckins(){
     ev.style.display=show?'':'none';
     if(show){
       const head=`<div class="section-title"><span class="section-title-left">🌙 Evening check-in <span class="ci-opt">optional</span></span>${dayCheckin.evTime?`<span class="coach-updated">${cClock(cMin(dayCheckin.evTime))}</span>`:''}</div>`;
-      document.getElementById('eveningCheckinBody').innerHTML=head+CHECKIN_EV.map(checkinChipsHTML).join('');
+      const th=parseInt(dayCheckin.evThirst,10)>=2&&typeof thirstHTML==='function'?`<div class="thirst-inline">${thirstHTML()}</div>`:'';
+      document.getElementById('eveningCheckinBody').innerHTML=head+CHECKIN_EV.map(checkinChipsHTML).join('')+th;
     }
   }
 }
