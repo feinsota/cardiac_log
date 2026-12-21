@@ -562,8 +562,12 @@ function renderCoach(){
   const card=document.getElementById('coachCard');if(!card)return;
   let r;
   try{r=coachTips(getAllDays(),currentDate,new Date());}
-  catch(e){console.error('Coach failed',e);card.style.display='none';return;}
-  if(!r.tips.length&&r.mode!=='today'){card.style.display='none';return;}
+  catch(e){
+    // keep the card up so Add steps and weather still work, and show what broke
+    console.error('Coach failed',e);
+    r={tips:[],mode:currentDate===todayStr()?'today':'recap',learn:{model:false,n:0,days:0},err:(e&&e.message)||String(e)};
+  }
+  if(!r.tips.length&&r.mode!=='today'&&!r.err){card.style.display='none';return;}
   card.style.display='';
   const h=(typeof healthData!=='undefined'&&healthData)||null;
   const strip=document.getElementById('coachHealth');
@@ -575,12 +579,15 @@ function renderCoach(){
       if(Number.isFinite(h.exMin))bits.push(Math.round(h.exMin)+' exercise min');
       const at=h.importedAt?new Date(h.importedAt):null;
       strip.textContent=bits.join(' · ')+(at&&!isNaN(at)&&Number.isFinite(h.steps)?` · steps from Health ${cClock(at.getHours()*60+at.getMinutes())}`:'');
-      strip.style.display='';
+      strip.style.display=bits.length?'':'none';
     } else strip.style.display='none';
+    if(coachWeatherErr&&r.mode==='today'&&coachSavedLoc()){strip.textContent=(strip.textContent?strip.textContent+' · ':'')+'Weather didn\'t load ('+coachWeatherErr+'). Tap to retry.';strip.style.display='';}
+    strip.onclick=r.mode==='today'&&coachSavedLoc()?()=>coachFetchWeather({force:true,ask:true}):null;
   }
   const btn=document.getElementById('coachImportBtn');if(btn)btn.style.display=r.mode==='today'?'':'none';
   const wb=document.getElementById('coachWeatherBtn');if(wb)wb.style.display=r.mode==='today'&&!coachSavedLoc()?'':'none';
-  if(!r.tips.length){document.getElementById('coachTips').innerHTML='<div class="coach-empty">Log weight, food and drinks to get tips.</div>';}
+  if(r.err){document.getElementById('coachTips').innerHTML=`<div class="coach-empty">Tips couldn't load: ${cEsc(r.err)}. Steps and weather still work. Screenshot this for Claude.</div>`;}
+  else if(!r.tips.length){document.getElementById('coachTips').innerHTML='<div class="coach-empty">Log weight, food and drinks to get tips.</div>';}
   document.getElementById('coachTitle').textContent=r.mode==='today'?'Today so far':'Day recap';
   document.getElementById('coachUpdated').textContent=r.mode==='today'?'updated '+cClock(new Date().getHours()*60+new Date().getMinutes()):'';
   if(r.tips.length)document.getElementById('coachTips').innerHTML=r.tips.map(t=>`<div class="coach-tip ${t.level}"><span class="coach-ic">${t.icon}</span><span class="coach-tx">${t.html}</span>${t.trig&&r.mode==='today'?`<button class="coach-more" aria-label="Another tip" onclick="coachAnotherTip('${t.trig}')">↻</button>`:''}</div>`).join('');
@@ -628,8 +635,8 @@ function coachParseHealth(text){
 }
 async function importHealthFromClipboard(){
   let text='';
-  try{text=await navigator.clipboard.readText();}catch(e){text='';}
-  if(!text.trim())text=prompt('Paste the step count the shortcut copied:')||'';
+  try{text=navigator.clipboard&&navigator.clipboard.readText?await navigator.clipboard.readText():'';}catch(e){text='';} // iPhone shows a small Paste button first; if it's dismissed we ask instead
+  if(!text.trim())text=prompt('Paste or type today\'s step count:')||'';
   if(!text.trim())return;
   const r=coachParseHealth(text);
   if(r.error){alert(r.error);return;}
@@ -655,7 +662,8 @@ function coachWeatherWord(c){
   return '';
 }
 function coachSavedLoc(){try{const l=JSON.parse(localStorage.getItem(WEATHER_LOC_KEY)||'null');return l&&Number.isFinite(l.lat)&&Number.isFinite(l.lon)?l:null;}catch(e){return null;}}
-let coachWeatherBusy=false;
+let coachWeatherBusy=false;let coachWeatherErr='';
+function coachLocalDay(d){const x=d?new Date(d):new Date();return isNaN(x)?'':`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`;}
 async function coachFetchWeather(opts){
   opts=opts||{};
   if(typeof currentDate==='undefined'||currentDate!==todayStr())return;
@@ -664,7 +672,7 @@ async function coachFetchWeather(opts){
   if(!loc&&!opts.ask)return; // never pop a location prompt unless you tapped the button
   const h=(typeof healthData!=='undefined'&&healthData)||{};
   const last=Date.parse(h.weatherAt||'');
-  if(!opts.force&&!isNaN(last)&&Date.now()-last<2*3600*1000&&String(h.weatherAt).slice(0,10)===new Date().toISOString().slice(0,10))return;
+  if(!opts.force&&!isNaN(last)&&Date.now()-last<2*3600*1000&&coachLocalDay(h.weatherAt)===coachLocalDay())return;
   coachWeatherBusy=true;
   const dayAtStart=currentDate;
   try{
@@ -693,12 +701,14 @@ async function coachFetchWeather(opts){
     // rain or snow later today counts too, even if it's dry right now
     if(w.dayCond&&/rain|snow|drizzle|thunder|freezing|shower/i.test(w.dayCond)&&!/rain|snow|drizzle|thunder|freezing|shower/i.test(w.cond||''))w.cond=w.dayCond+' later';
     delete w.dayCond;
-    healthData={...(healthData||{}),...w};
+    healthData={...(healthData||{}),...w};coachWeatherErr='';
     autosave();renderCoach();
-    if(opts.ask)showToast('Local weather on');
+    if(opts.ask)showToast('Weather updated');
   }catch(e){
     console.warn('Weather failed',e);
-    if(opts.ask)alert(e&&e.code===1?'Location is off for this app, so weather can\'t load. You can allow it in Settings > Privacy > Location Services > Safari Websites.':'Couldn\'t load the weather right now. It will try again later.');
+    coachWeatherErr=e&&e.code===1?'location is off for this app':e&&e.code===3?'location timed out':(e&&e.message)||'unknown error';
+    try{renderCoach();}catch(x){}
+    if(opts.ask)alert(e&&e.code===1?'Location is off for this app, so weather can\'t load. You can allow it in Settings > Privacy > Location Services > Safari Websites.':'Couldn\'t load the weather right now ('+coachWeatherErr+'). It will try again later.');
   }finally{coachWeatherBusy=false;}
 }
 

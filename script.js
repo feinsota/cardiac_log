@@ -1702,13 +1702,29 @@ PLAN: numbered, actionable, specific to today's data. Include diuretic guidance,
     method:'POST',
     headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
     body:JSON.stringify({model:CLAUDE_MODEL,max_tokens:1000,messages:[{role:'user',content:SYSTEM}]})
-  }).then(r=>r.json()).then(data=>{
-    noteEl.textContent=data.content?.[0]?.text||'Error generating note.';
-  }).catch(()=>{
-    noteEl.textContent=generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,totalOutMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents);
+  }).then(async r=>{
+    let data=null;try{data=await r.json();}catch(e){}
+    const text=data&&data.content&&data.content.find&&data.content.find(b=>b&&b.type==='text');
+    if(r.ok&&text&&text.text){noteEl.textContent=text.text;return;}
+    // the AI service said no: say why, and give the built-in note instead of a dead end
+    const why=clinicalNoteWhy(r.status,data);
+    noteEl.textContent=`AI note unavailable: ${why}\nShowing the built-in note instead.\n\n`+generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,totalOutMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents);
+  }).catch(e=>{
+    noteEl.textContent=`AI note unavailable: couldn't reach the AI service (${(e&&e.message)||'no connection'}).\nShowing the built-in note instead.\n\n`+generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,totalOutMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents);
   });
 }
 
+// plain reasons for the AI service's common refusals
+function clinicalNoteWhy(status,data){
+  const msg=(data&&data.error&&data.error.message)||'';const type=(data&&data.error&&data.error.type)||'';
+  if(status===401||type==='authentication_error')return 'the API key was rejected. Tap Change on the API key bar at the top of the app and paste a current key.';
+  if(status===403||type==='permission_error')return 'this API key isn\'t allowed to use the model. Tap Change on the API key bar at the top of the app.';
+  if(/credit|billing|balance/i.test(msg))return 'the API account is out of credit. Add credit at console.anthropic.com, then try again.';
+  if(status===404||type==='not_found_error')return 'the model name wasn\'t found ('+CLAUDE_MODEL+').';
+  if(status===429||type==='rate_limit_error')return 'too many requests right now. Try again in a minute.';
+  if(status===529||type==='overloaded_error')return 'the AI service is busy. Try again in a few minutes.';
+  return (msg||('error '+status))+'.';
+}
 function generateClinicalNoteTemplate(w,wPrior,wDelta,slope7,intakeMl,outMl,netMl,sod,kcal,prot,edema,func,symptoms,diuLines,labK,labNa,labCr,labBNP,labTSH,exercise,notes,labEvents){
   const dateStr=fmtDateLabel(currentDate);
   const gap=w&&hasDryTarget()?w-dryMid():null;
