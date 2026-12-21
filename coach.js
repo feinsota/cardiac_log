@@ -1148,7 +1148,7 @@ function coachForecastWhy(all,dateKey,f,L,now){
       else if(ratio>=1.15)out.range.push(`Your mornings have been swingier than usual the last two weeks (typical miss ${L.scaleNow.toFixed(2)} lb vs ${L.scaleUsual.toFixed(2)} usually), so the band is wider.`);
       else out.range.push('Your last two weeks have been about as steady as usual.');
     }
-    const lab={na:'sodium',na1:'yesterday\'s sodium',naEve:'evening sodium',inL:'fluid intake',eveIn:'drink times',outL:'urine output',steps:'steps',diu:'diuretic',loop:'diuretic dose',metol:'metolazone',diuEve:'diuretic time',diuNight:'diuretic time',late:'meal times',back:'meal times',liqCarb:'drinks',carb:'carbs',bm:'bowel movements',mom:'yesterday\'s weight'};
+    const lab={na:'sodium',na1:'yesterday\'s sodium',naEve:'evening sodium',inL:'fluid intake',eveIn:'drink times',outL:'urine output',steps:'steps',diu:'diuretic',loop:'diuretic',metol:'diuretic',diuEve:'diuretic',diuNight:'diuretic',late:'meal times',back:'meal times',liqCarb:'drinks',carb:'carbs',bm:'bowel movements',mom:'yesterday\'s weight'};
     const miss=[...new Set((f.missing||[]).map(k=>lab[k]).filter(Boolean))];
     if(miss.length)out.range.push(`Wider because ${miss.slice(0,4).join(', ')} ${miss.length>1?'aren\'t':'isn\'t'} logged today; logging ${miss.length>1?'them':'it'} tightens the range.`);
     if(f.partial)out.range.push('Before 8 PM, the rest of today is assumed to be typical, so the range will settle as you log.');
@@ -1214,14 +1214,16 @@ function coachBestMorningHabits(L,dateKey){
   if(cb[1]-cb[0]>=50)items.push({w:(cb[1]-cb[0])/50,t:`Carbs: about ${Math.round(cb[0])} g vs ${Math.round(cb[1])} g.`});
   const bm=[med(best,p=>p.s.bms),med(worst,p=>p.s.bms)];
   if(bm[0]-bm[1]>=1)items.push({w:1,t:`Bowel movements: about ${bm[0]} vs ${bm[1]} the day before.`});
-  if(!items.length)return out;
-  out.push(`Your best ${q} mornings (smallest overnight change, last 6 months) vs your worst ${q}:`);
-  items.sort((a,b)=>b.w-a.w).slice(0,4).forEach(x=>out.push(x.t));
+  const good=items.filter(x=>x&&typeof x.t==='string'&&x.t.trim()&&!/NaN|undefined/.test(x.t));
+  if(!good.length)return out;
+  out.q=q; // the heading says how many mornings were compared
+  good.sort((a,b)=>(b.w||0)-(a.w||0)).slice(0,4).forEach(x=>out.push(x.t));
   return out;
 }
 function coachWhyHTML(w){
   const sec=(title,arr)=>arr&&arr.length?`<div class="why-h">${title}</div><ul>${arr.map(t=>`<li>${cEsc(t)}</li>`).join('')}</ul>`:'';
-  const body=sec('What moved it',w.factors)+sec('Why the range is this wide',w.range)+sec('Tonight',w.tonight)+sec('What your best mornings had in common',w.habits);
+  const hb=w.habits&&w.habits.q?`Your best ${w.habits.q} mornings vs your worst ${w.habits.q} (last 6 months)`:'What would help tomorrow';
+  const body=sec('What moved it',w.factors)+sec('Why the range is this wide',w.range)+sec('Tonight',w.tonight)+sec(hb,w.habits);
   return body?`<details class="coach-why"><summary>Why, and how to make tomorrow better</summary>${body}<div class="why-foot">Patterns from your own log, not proof of cause. Your care team's plan comes first.</div></details>`:'';
 }
 
