@@ -11,8 +11,8 @@ const COACH_MIN_PAIRS=40;            // day→next-morning pairs needed before t
 const COACH_LATE_MIN=20*60;          // "late" eating = 8 PM or later
 const COACH_LATE_NAME=/snack|late|night|dessert|midnight/i;
 // 0 = direction left to your data (evening vs morning dosing can go either way)
-const COACH_SIGNS={na:1,na1:1,inL:1,eveIn:1,outL:-1,steps:-1,diu:-1,loop:-1,metol:-1,diuEve:0,late:1,back:1,liqCarb:1,dev:-1};
-const COACH_FEATS=['na','na1','inL','eveIn','outL','steps','diu','loop','metol','diuEve','late','back','liqCarb','dev'];
+const COACH_SIGNS={na:1,na1:1,naEve:1,inL:1,eveIn:1,outL:-1,steps:-1,diu:-1,loop:-1,metol:-1,diuEve:0,late:1,back:1,liqCarb:1,carb:1,bm:-1,dev:-1,mom:0};
+const COACH_FEATS=['na','na1','naEve','inL','eveIn','outL','steps','diu','loop','metol','diuEve','late','back','liqCarb','carb','bm','dev','mom'];
 // Loop diuretic oral equivalents (furosemide 40 mg ≈ torsemide 20 mg ≈ bumetanide 1 mg), in units of furosemide 40 mg.
 const COACH_LOOP_EQ={furosemide:1/40,lasix:1/40,torsemide:1/20,demadex:1/20,soaanz:1/20,bumetanide:1,bumex:1};
 const COACH_DAYNAMES=['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'];
@@ -47,7 +47,7 @@ function coachShortName(name){const s=String(name||'').trim().replace(/\s+/g,' '
 function coachDaySummary(day){
   const out={checkin:{},loopEq:0,metol:false,appetite:NaN,amKcal:0,midKcal:0,pmKcal:0,timedKcal:0,weighMin:null,health:null,tempHi:NaN,w:NaN,na:0,naLogged:false,kcal:0,prot:0,carb:0,sugar:0,inOz:0,inLogged:false,outMl:0,outLogged:false,
     steps:0,diuTaken:false,diuKnown:false,diuMin:null,liqCarb:0,late:false,lateKnown:false,lateMin:null,
-    eveOz:0,timedFluids:false,foods:[],foodsMissingNa:0,weightPrior:NaN};
+    eveOz:0,timedFluids:false,foods:[],foodsMissingNa:0,weightPrior:NaN,naEve:0,naEveKnown:false,bms:NaN};
   if(!day||typeof day!=='object')return out;
   const w=cNum(day.weightAM);if(w>=50&&w<=700)out.w=w;
   out.checkin=day.checkin&&typeof day.checkin==='object'?day.checkin:{};
@@ -66,10 +66,12 @@ function coachDaySummary(day){
     const mk=foods.reduce((a,f)=>a+cPos(f.kcal),0);
     if(per&&mk>0){out[per+'Kcal']+=mk;out.timedKcal+=mk;}
     const isLate=t!==null?t>=COACH_LATE_MIN:COACH_LATE_NAME.test(m.name||'');
+    const isEve=t!==null?t>=18*60:/dinner|supper|late|night|snack|dessert/i.test(nm);
+    if(t!==null||/dinner|supper|late|night|snack|dessert|breakfast|lunch/i.test(nm))out.naEveKnown=true;
     if(isLate){out.late=true;if(t!==null)out.lateMin=out.lateMin===null?t:Math.min(out.lateMin,t);}
     foods.forEach(f=>{
       const sod=cPos(f.sod);
-      out.na+=sod;out.kcal+=cPos(f.kcal);out.prot+=cPos(f.prot);out.carb+=cPos(f.carb);out.sugar+=cPos(f.sugar);
+      out.na+=sod;if(isEve)out.naEve+=sod;out.kcal+=cPos(f.kcal);out.prot+=cPos(f.prot);out.carb+=cPos(f.carb);out.sugar+=cPos(f.sugar);
       if(sod>0)out.naLogged=true;
       const hasName=String(f.name||'').trim();
       if(hasName&&!cPos(f.kcal)&&!sod)out.foodsMissingNa++;
@@ -105,6 +107,7 @@ function coachDaySummary(day){
     }
   });
   out.diuKnown=out.diuTaken||!!day.noDiureticsToday;
+  if(Array.isArray(day.bms)&&day.bms.length)out.bms=day.bms.length; // bowel movements (only when some are logged)
   const h=day.health&&typeof day.health==='object'?day.health:null;
   out.health=h;
   if(h&&Number.isFinite(h.steps)&&h.steps>out.steps)out.steps=h.steps; // Apple Health counts all day; use the larger
@@ -136,7 +139,11 @@ function coachFeatures(s,dev,prev){
     late:s.lateKnown?(s.late?1:0):NaN,
     back:(()=>{const sh=coachDayShape(s);return sh?(sh==='back'?1:0):NaN;})(),
     liqCarb:s.inLogged?s.liqCarb/50:NaN,
-    dev:Number.isFinite(dev)?dev:NaN
+    dev:Number.isFinite(dev)?dev:NaN,
+    naEve:s.naLogged&&s.naEveKnown?s.naEve/1000:NaN,            // salt after 6 PM isn't cleared by morning
+    carb:s.carb>0?s.carb/100:NaN,                                // stored carbs hold about 3 g water per g
+    bm:Number.isFinite(s.bms)?s.bms:NaN,                         // emptying the gut
+    mom:prev&&Number.isFinite(prev.w)&&Number.isFinite(s.w)?s.w-prev.w:NaN // after a big move, the next morning often partly bounces back
   };
 }
 
@@ -185,6 +192,55 @@ function coachFitSigned(rows,feats){
 }
 function coachPredictDelta(m,x){let d=m.intercept;m.feats.forEach(f=>{d+=m.coef[f]*(Number.isFinite(x[f])?x[f]:m.mean[f]);});return d;}
 
+// ── walk-forward testing and ranges ──
+const coachFitCache=new Map();
+function coachPairsHash(pairs){
+  let h=2166136261>>>0;
+  const add=s=>{for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)>>>0;}};
+  pairs.forEach(p=>{add(p.date);add(p.y.toFixed(2));for(const k in p.x){const v=p.x[k];add(Number.isFinite(v)?v.toFixed(3):'_');}});
+  return h.toString(36)+':'+pairs.length;
+}
+// Refit weekly on the past only, predict the next week's nights → honest misses.
+function coachWalkForward(pairs,feats){
+  const n=pairs.length;const s0=Math.max(30,Math.floor(n*0.65));
+  const resid=[];let errM=0,errZ=0,errA=0,cnt=0;
+  for(let i=s0;i<n;i+=7){
+    const train=pairs.slice(0,i);const m=coachFitSigned(train,feats);if(!m)continue;
+    const meanTrain=train.reduce((s,p)=>s+p.wt*p.y,0)/train.reduce((s,p)=>s+p.wt,0);
+    for(let j=i;j<Math.min(i+7,n);j++){
+      const p=pairs[j];const pr=coachPredictDelta(m,p.x);
+      resid.push({date:p.date,r:p.y-pr});errM+=Math.abs(p.y-pr);errZ+=Math.abs(p.y);errA+=Math.abs(p.y-meanTrain);cnt++;
+    }
+  }
+  if(!cnt)return null;
+  const full=coachFitSigned(pairs,feats);if(!full)return null;
+  return{resid,mae:errM/cnt,maeNaive:Math.min(errZ,errA)/cnt,full};
+}
+function cQuant(sorted,f){if(!sorted.length)return NaN;const i=(sorted.length-1)*f,lo=Math.floor(i),hi=Math.ceil(i);return sorted[lo]+(sorted[hi]-sorted[lo])*(i-lo);}
+// Range = the model's real misses on nights it hadn't seen. When there's enough history,
+// it's also scaled by how steady the most recent misses have been: calm stretches get a
+// tighter range, swingy ones a wider one. Whichever version was tighter while still
+// catching about 8 in 10 mornings in testing is used.
+function coachIntervals(resid){
+  const r=resid.map(x=>x.r);const n=r.length;
+  const sorted=[...r].sort((a,b)=>a-b);
+  // test models had less history than the final one, so their misses run a little large: aim a bit inside 10/90
+  const QL=0.11,QH=0.89;
+  const plain={q10:n>=15?cQuant(sorted,QL):-1.5*cMean(r.map(Math.abs)),q90:n>=15?cQuant(sorted,QH):1.5*cMean(r.map(Math.abs)),mode:'plain',n};
+  plain.hit=r.filter(v=>v>=plain.q10&&v<=plain.q90).length/n;
+  const usual=cMedian(r.map(Math.abs));plain.scaleUsual=usual;plain.scaleNow=usual;
+  if(n<40||!(usual>0))return plain;
+  const W=14,clamp=v=>Math.min(1.7*usual,Math.max(0.6*usual,v));
+  const scaleAt=j=>clamp(cMedian(r.slice(j-W,j).map(Math.abs)));
+  const z=[],sc=[];for(let j=W;j<n;j++){const s=scaleAt(j);sc.push(s);z.push(r[j]/s);}
+  const zs=[...z].sort((a,b)=>a-b);const zq10=cQuant(zs,QL),zq90=cQuant(zs,QH);
+  const widthNorm=cMean(sc.map(s=>(zq90-zq10)*s)),widthPlain=plain.q90-plain.q10;
+  const hitNorm=z.filter(v=>v>=zq10&&v<=zq90).length/z.length;
+  const scaleNow=clamp(cMedian(r.slice(-W).map(Math.abs)));
+  if(widthNorm<widthPlain*0.97&&hitNorm>=0.74)return{q10:zq10*scaleNow,q90:zq90*scaleNow,mode:'steadiness',n,hit:hitNorm,scaleNow,scaleUsual:usual};
+  return plain;
+}
+
 // ── learn from history (everything strictly before refDate's next morning) ──
 // refDate is the day being viewed; pairs (d, d+1) are used only when d+1 <= refDate,
 // so a forecast never "learns" from the morning it's trying to predict.
@@ -220,24 +276,18 @@ function coachLearn(all,refDate){
   if(res.n>=COACH_MIN_PAIRS&&naPairs>=20){
     // only use factors you've actually logged on enough days
     const feats=COACH_FEATS.filter(f=>res.pairs.filter(p=>Number.isFinite(p.x[f])).length>=15);
-    // honest check: train on the older 80%, test on the newest 20%
-    const cut=Math.floor(res.n*0.8);
-    const train=res.pairs.slice(0,cut),test=res.pairs.slice(cut);
-    const mt=coachFitSigned(train,feats);
-    if(mt&&test.length>=8){
-      const meanTrain=train.reduce((s,p)=>s+p.wt*p.y,0)/train.reduce((s,p)=>s+p.wt,0);
-      const maeM=cMean(test.map(p=>Math.abs(coachPredictDelta(mt,p.x)-p.y)));
-      const maeZ=cMean(test.map(p=>Math.abs(p.y)));
-      const maeA=cMean(test.map(p=>Math.abs(meanTrain-p.y)));
-      res.maeNaive=Math.min(maeZ,maeA);
-      if(maeM<res.maeNaive*0.97){
-        res.model=coachFitSigned(res.pairs,feats);
-        res.mae=maeM;
-        // How far off the model was on days it never saw → the projection range.
-        const resid=test.map(p=>p.y-coachPredictDelta(mt,p.x)).sort((a,b)=>a-b);
-        const q=f=>{const i=(resid.length-1)*f,lo=Math.floor(i),hi=Math.ceil(i);return resid[lo]+(resid[hi]-resid[lo])*(i-lo);};
-        if(resid.length>=15){res.q10=q(0.1);res.q90=q(0.9);}
-        else{res.q10=-1.6*maeM;res.q90=1.6*maeM;} // ~80% band if errors are roughly normal
+    // Honest check, the way it's really used: walk forward through the newer half of your
+    // history, refitting every week on only the days before, and predicting nights it hasn't seen.
+    const fitKey=refDate+'|'+feats.join(',')+'|'+coachPairsHash(res.pairs);
+    const cached=coachFitCache.get(fitKey);
+    const V=cached||coachWalkForward(res.pairs,feats);
+    if(!cached){coachFitCache.set(fitKey,V);if(coachFitCache.size>60)coachFitCache.delete(coachFitCache.keys().next().value);}
+    if(V&&V.resid.length>=8){
+      res.maeNaive=V.maeNaive;
+      if(V.mae<V.maeNaive*0.97){
+        res.model=V.full;res.mae=V.mae;
+        const iv=coachIntervals(V.resid);
+        res.q10=iv.q10;res.q90=iv.q90;res.ivMode=iv.mode;res.valN=iv.n;res.scaleNow=iv.scaleNow;res.scaleUsual=iv.scaleUsual;res.valHit=iv.hit;
       }
     }
   }
@@ -347,7 +397,7 @@ function coachForecast(all,dateKey,L,now){
     // Mid-day, totals so far aren't the day's totals. Until 8 PM today, each running
     // amount counts as at least your typical day, so a half-logged day can't look "light".
     const partial=dateKey===cIso(now)&&now.getHours()<20; // from 8 PM on, the day counts as finished
-    if(partial)['na','inL','outL','steps','liqCarb'].forEach(k=>{if(Number.isFinite(x[k])&&m.mean[k]!==undefined&&x[k]<m.mean[k])x[k]=NaN;});
+    if(partial)['na','naEve','inL','outL','steps','liqCarb','carb','bm'].forEach(k=>{if(Number.isFinite(x[k])&&m.mean[k]!==undefined&&x[k]<m.mean[k])x[k]=NaN;});
     if(partial&&!s.late)x.late=NaN;
     if(partial&&!(x.back===1&&now.getHours()>=17))x.back=NaN; // the day's shape isn't settled until evening
     f.partial=partial;
@@ -367,7 +417,7 @@ function coachForecast(all,dateKey,L,now){
     const label={na:v=>`Sodium ${cMg(v*1000)}`,inL:v=>`Fluids in ${Math.round(v*1000)} mL`,outL:v=>`Urine out ~${Math.round(v*1000)} mL`,
       steps:v=>`${Math.round(v*1000).toLocaleString('en-US')} steps`,diu:v=>v?'Diuretic taken':'No diuretic',late:v=>v?'Late eating':'No late eating',back:v=>v?'Empty morning, most food after 3 PM':'Food spread through the day',
       liqCarb:v=>`Liquid carbs ${Math.round(v*50)} g`,na1:v=>`Yesterday's sodium ${cMg(v*1000)}`,eveIn:v=>`Fluids after 6 PM ${Math.round(v*1000)} mL`,
-      loop:v=>`Diuretic dose (${(v*40).toFixed(0)} mg furosemide equivalent)`,metol:v=>v?'Metolazone taken':'No metolazone',diuEve:v=>v?'Evening diuretic dose':'Daytime diuretic dose',dev:v=>v>0?`Weight is ${cLb(v)} lb above your 2 week norm`:`Weight is ${cLb(-v)} lb under your 2 week norm`};
+      loop:v=>`Diuretic dose (${(v*40).toFixed(0)} mg furosemide equivalent)`,metol:v=>v?'Metolazone taken':'No metolazone',diuEve:v=>v?'Evening diuretic dose':'Daytime diuretic dose',dev:v=>v>0?`Weight is ${cLb(v)} lb above your 2 week norm`:`Weight is ${cLb(-v)} lb under your 2 week norm`,naEve:v=>`Sodium after 6 PM ${cMg(v*1000)}`,carb:v=>`Carbs ${Math.round(v*100)} g`,bm:v=>`${v} bowel movement${v===1?'':'s'}`,mom:v=>`Today ${cLb(v,true)} lb vs yesterday`};
     f.factors=parts.filter(p=>Math.abs(p.c)>=0.1).sort((a,b)=>Math.abs(b.c)-Math.abs(a.c))
       .map(p=>({text:`${label[p.k](p.v)}: ${cLb(p.c,true)} lb vs a typical day`,c:p.c,k:p.k}));
   } else {
@@ -431,13 +481,13 @@ function coachTips(all,dateKey,now){
     // 2. forecast
     if(fc&&nowMin>=20*60){
       const notes=coachHFNotes(all,dateKey,fc,L).slice(0,4);
-      add(1,fc.hi-(Number.isFinite(s.w)?s.w:fc.base)>=alertLb?'warn':'info','🌙',`Tonight's projection for tomorrow morning: <b>${fc.lo.toFixed(1)} to ${fc.hi.toFixed(1)} lb</b> (most likely ${fc.predicted.toFixed(1)}).<ul class="coach-notes">${notes.map(n=>`<li>${cEsc(n)}</li>`).join('')}</ul><span class="coach-sub">${(()=>{if(!fc.personal)return 'General estimate while it learns your patterns.';const st=coachProjStats(all,dateKey,30);return st.n>=10?`From your last ${fc.n} mornings. Past ranges caught ${st.hit} of your last ${st.n} mornings.`:`From your last ${fc.n} mornings. The range is built to catch about 8 in 10 mornings; the app will show its real hit rate as it builds up.`;})()} It locks in when you log tomorrow's weight.</span>`);
+      add(1,fc.hi-(Number.isFinite(s.w)?s.w:fc.base)>=alertLb?'warn':'info','🌙',`Tonight's projection for tomorrow morning: <b>${fc.lo.toFixed(1)} to ${fc.hi.toFixed(1)} lb</b> (most likely ${fc.predicted.toFixed(1)}).<ul class="coach-notes">${notes.map(n=>`<li>${cEsc(n)}</li>`).join('')}</ul>${coachWhyHTML(coachForecastWhy(all,dateKey,fc,L,now))}<span class="coach-sub">${(()=>{if(!fc.personal)return 'General estimate while it learns your patterns.';const st=coachProjStats(all,dateKey,30);return st.n>=10?`From your last ${fc.n} mornings. Past ranges caught ${st.hit} of your last ${st.n} mornings.`:`From your last ${fc.n} mornings. The range is built to catch about 8 in 10 mornings; the app will show its real hit rate as it builds up.`;})()} It locks in when you log tomorrow's weight.</span>`);
     } else if(fc){
       const top=fc.factors[0];
       const src=fc.personal?`Based on your last ${fc.n} mornings. Usually within ${cLb(fc.range)} lb.`:'General estimate until there are about 40 days of history.';
       const scope=fc.partial?' Counts what you have logged; the rest of today is assumed typical.':'';
       add(1,fc.delta>=0.5?'warn':fc.delta<=-0.3?'good':'info','⚖️',
-        `Tomorrow morning: about <b>${fc.predicted.toFixed(1)} lb</b> (${cLb(fc.delta,true)}), likely ${fc.lo.toFixed(1)} to ${fc.hi.toFixed(1)}${top?`. Biggest factor: ${cEsc(top.text.split(':')[0].toLowerCase())} (${cLb(top.c,true)} lb)`:''}. <span class="coach-sub">${src}${scope}</span>`);
+        `Tomorrow morning: about <b>${fc.predicted.toFixed(1)} lb</b> (${cLb(fc.delta,true)}), likely ${fc.lo.toFixed(1)} to ${fc.hi.toFixed(1)}${top?`. Biggest factor: ${cEsc(top.text.split(':')[0].toLowerCase())} (${cLb(top.c,true)} lb)`:''}. <span class="coach-sub">${src}${scope}</span>${coachWhyHTML(coachForecastWhy(all,dateKey,fc,L,now))}`);
     }
     // appetite + meal timing
     const team=coachTeam();
@@ -1005,6 +1055,132 @@ function coachHFNotes(all,dateKey,f,L){
   else add(7,'For the fairest comparison, weigh at your usual time, after the bathroom and before eating or drinking.');
   if(!f.personal)add(6,'This is a general estimate while the app learns your patterns, so the range is wide on purpose.');
   return notes.sort((a,b)=>a.pri-b.pri).map(n=>n.t);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// WHY THIS PROJECTION, AND WHAT WOULD MAKE TOMORROW BETTER
+// Plain explanations the way a heart failure clinician would reason:
+//  1. what moved the number and why (physiology), in lb, from your own model
+//  2. why the range is this wide (tested misses, steadiness lately, gaps in today's log)
+//  3. moves for tonight, priced in lb by your own coefficients
+//  4. what your best mornings had in common vs your worst (your habits, your numbers)
+// Associations from your log, not proof of cause; your care team's plan comes first.
+// ════════════════════════════════════════════════════════════════════════
+const COACH_WHY={
+  na:'salt pulls water into the body; most of it shows up over the next 1 to 2 mornings',
+  na1:'yesterday\'s salt is still being cleared',
+  naEve:'salt eaten in the evening hasn\'t been cleared by the morning weigh-in',
+  inL:'more fluid in means more to clear overnight',
+  eveIn:'drinks after 6 PM are still on board at weigh-in',
+  outL:'fluid that already left',
+  steps:'activity helps move fluid out of the legs so the kidneys can clear it',
+  diu:'the diuretic is the main way extra fluid leaves',
+  loop:'a bigger dose clears more fluid',
+  metol:'metolazone strengthens the loop diuretic',
+  diuEve:'when the dose lands changes how much fluid is gone by morning',
+  late:'food eaten late is still in the gut at weigh-in',
+  back:'most food late in the day is still in the gut at weigh-in',
+  liqCarb:'sugary drinks add both fluid and stored carbs',
+  carb:'stored carbs hold about 3 grams of water for each gram',
+  bm:'emptying the gut lowers the scale',
+  dev:'day to day weight tends to drift back toward your recent norm',
+  mom:'after a big overnight move, the next morning often partly bounces back'
+};
+function coachForecastWhy(all,dateKey,f,L,now){
+  now=now||new Date();
+  const out={factors:[],range:[],tonight:[],habits:[]};
+  if(!f)return out;
+  const s=L.sums[dateKey]||coachDaySummary(all[dateKey]);
+  const m=L.model;
+  // 1. what moved it
+  const start=Number.isFinite(s.w)?`Starting from ${s.w.toFixed(1)} lb this morning`:`Starting from your last weight, ${f.base.toFixed(1)} lb`;
+  out.factors.push(`${start}, a typical night for you changes it by ${cLb(f.personal&&m?coachTypicalDelta(L):0,true)} lb.`);
+  (f.factors||[]).slice(0,6).forEach(x=>{
+    const why=COACH_WHY[x.k];
+    const sign=['dev','mom'].includes(x.k)?0:(COACH_SIGNS[x.k]||0);
+    // a factor that normally adds weight but was lower than usual today pulls the number down, and vice versa
+    const note=!why?'':sign>0&&x.c<0?`less than your usual; ${why}`:sign<0&&x.c>0?`less than your usual; ${why}`:why;
+    out.factors.push(`${x.text.replace(': ',' → ')}${note?` (${note})`:''}.`);
+  });
+  if(f.personal&&f.factors.length===0)out.factors.push('Nothing logged today is far from your usual, so the projection is close to a typical night.');
+  // 2. why this wide
+  const half=(f.hi-f.lo)/2;
+  if(f.personal&&L.valN){
+    out.range.push(`±${half.toFixed(1)} lb: the app tested itself on ${L.valN} past nights it hadn't seen, the same way it predicts tonight, and your real morning landed within a band this wide about ${Math.round((L.valHit||0.8)*10)} in 10 times.`);
+    if(L.ivMode==='steadiness'&&L.scaleUsual>0){
+      const ratio=L.scaleNow/L.scaleUsual;
+      if(ratio<=0.85)out.range.push(`Your mornings have been steadier than usual the last two weeks (typical miss ${L.scaleNow.toFixed(2)} lb vs ${L.scaleUsual.toFixed(2)} usually), so the band is narrower.`);
+      else if(ratio>=1.15)out.range.push(`Your mornings have been swingier than usual the last two weeks (typical miss ${L.scaleNow.toFixed(2)} lb vs ${L.scaleUsual.toFixed(2)} usually), so the band is wider.`);
+      else out.range.push('Your last two weeks have been about as steady as usual.');
+    }
+    const lab={na:'sodium',na1:'yesterday\'s sodium',naEve:'evening sodium',inL:'fluid intake',eveIn:'drink times',outL:'urine output',steps:'steps',diu:'diuretic',loop:'diuretic dose',metol:'metolazone',diuEve:'diuretic time',late:'meal times',back:'meal times',liqCarb:'drinks',carb:'carbs',bm:'bowel movements',mom:'yesterday\'s weight'};
+    const miss=[...new Set((f.missing||[]).map(k=>lab[k]).filter(Boolean))];
+    if(miss.length)out.range.push(`Wider because ${miss.slice(0,4).join(', ')} ${miss.length>1?'aren\'t':'isn\'t'} logged today; logging ${miss.length>1?'them':'it'} tightens the range.`);
+    if(f.partial)out.range.push('Before 8 PM, the rest of today is assumed to be typical, so the range will settle as you log.');
+  } else out.range.push('General estimate while the app learns your patterns (about 40 mornings), so the range is wide on purpose.');
+  // 3. tonight: priced by your own model
+  const isToday=dateKey===cIso(now);
+  if(m&&isToday&&now.getHours()<23){
+    const cf=k=>m.feats.includes(k)?m.coef[k]:0;
+    const perCup=(cf('inL')+(now.getHours()>=18?cf('eveIn'):0))*0.2366;
+    if(perCup>=0.04)out.tonight.push(`Each extra 8 oz you drink tonight adds about ${cLb(perCup,true)} lb by morning on your log.`);
+    const snack=coachUsualLateSnack(L);
+    if(snack){const eff=cf('na')*snack.sod/1000+(now.getHours()>=18?cf('naEve')*snack.sod/1000:0)+(s.late?0:cf('late'))+cf('carb')*(snack.carb||0)/100;
+      if(eff>=0.05)out.tonight.push(`Your usual late snack (${snack.name}, about ${cMg(snack.sod)}) would add about ${cLb(eff,true)} lb. Skipping it tonight saves that.`);}
+    if(cf('naEve')>0.05&&now.getHours()<20)out.tonight.push(`On your log, each 1,000 mg of sodium after 6 PM adds about ${cLb((cf('na')+cf('naEve')),true)} lb by morning, more than the same salt earlier in the day.`);
+  }
+  // 4. your best vs worst mornings
+  out.habits=coachBestMorningHabits(L,dateKey);
+  if(m){
+    const cf=k=>m.feats.includes(k)?m.coef[k]:0;
+    const naUsual=cMedian(L.pairs.filter(p=>p.s.naLogged).map(p=>p.s.na));
+    if(cf('na')>0.05&&naUsual>1600){const save=(cf('na')+cf('na1'))*(naUsual-1500)/1000;
+      if(save>=0.15)out.habits.push(`Your usual day is about ${cMg(naUsual)} of sodium. Bringing it to 1,500 mg is worth about ${cLb(-save,true)} lb over the next two mornings on your log.`);}
+  }
+  return out;
+}
+function coachTypicalDelta(L){return cMedian(L.pairs.slice(-60).map(p=>p.y));}
+function coachUsualLateSnack(L){
+  const counts={};
+  Object.values(L.sums).forEach(s=>(s.foods||[]).forEach(f=>{if(f.late&&Number.isFinite(f.sod)&&f.sod>=150){const k=f.key||f.name;const c=counts[k]||(counts[k]={name:f.name,n:0,sod:0,carb:0});c.n++;c.sod+=f.sod;}}));
+  const best=Object.values(counts).sort((a,b)=>b.n-a.n)[0];
+  return best&&best.n>=3?{name:best.name,sod:best.sod/best.n,carb:0}:null;
+}
+// Compare the days before your best and worst quarter of mornings (overnight change).
+function coachBestMorningHabits(L,dateKey){
+  const out=[];
+  const ps=L.pairs.filter(p=>p.date>=cAddDays(dateKey,-180));
+  if(ps.length<24)return out;
+  const sorted=[...ps].sort((a,b)=>a.y-b.y);const q=Math.max(6,Math.floor(ps.length/4));
+  const best=sorted.slice(0,q),worst=sorted.slice(-q);
+  const med=(arr,fn)=>cMedian(arr.map(fn).filter(Number.isFinite));
+  const share=(arr,fn)=>{const v=arr.map(fn).filter(x=>x!==null);return v.length?v.filter(Boolean).length/v.length:NaN;};
+  const items=[];
+  const na=[med(best,p=>p.s.naLogged?p.s.na:NaN),med(worst,p=>p.s.naLogged?p.s.na:NaN)];
+  if(na[1]-na[0]>=400)items.push({w:(na[1]-na[0])/400,t:`Sodium: about ${cMg(na[0])} before your best mornings vs ${cMg(na[1])} before your worst.`});
+  const ne=[med(best,p=>p.s.naLogged&&p.s.naEveKnown?p.s.naEve:NaN),med(worst,p=>p.s.naLogged&&p.s.naEveKnown?p.s.naEve:NaN)];
+  if(ne[1]-ne[0]>=300)items.push({w:(ne[1]-ne[0])/300,t:`Evening sodium (after 6 PM): about ${cMg(ne[0])} vs ${cMg(ne[1])}.`});
+  const lt=[share(best,p=>p.s.lateKnown?p.s.late:null),share(worst,p=>p.s.lateKnown?p.s.late:null)];
+  if(lt[1]-lt[0]>=0.2)items.push({w:(lt[1]-lt[0])*5,t:`Eating after 8 PM: ${Math.round(lt[0]*100)}% of the days before your best mornings vs ${Math.round(lt[1]*100)}% before your worst.`});
+  const eo=[med(best,p=>p.s.timedFluids?p.s.eveOz:NaN),med(worst,p=>p.s.timedFluids?p.s.eveOz:NaN)];
+  if(eo[1]-eo[0]>=6)items.push({w:(eo[1]-eo[0])/6,t:`Drinks after 6 PM: about ${Math.round(eo[0])} oz vs ${Math.round(eo[1])} oz.`});
+  const st=[med(best,p=>p.s.steps>0?p.s.steps:NaN),med(worst,p=>p.s.steps>0?p.s.steps:NaN)];
+  if(st[0]-st[1]>=1000)items.push({w:(st[0]-st[1])/1000,t:`Steps: about ${Math.round(st[0]).toLocaleString('en-US')} vs ${Math.round(st[1]).toLocaleString('en-US')}.`});
+  const dz=[share(best,p=>p.s.diuKnown?p.s.diuTaken:null),share(worst,p=>p.s.diuKnown?p.s.diuTaken:null)];
+  if(dz[0]-dz[1]>=0.15)items.push({w:(dz[0]-dz[1])*6,t:`Diuretic taken: ${Math.round(dz[0]*100)}% of days before your best mornings vs ${Math.round(dz[1]*100)}% before your worst. Taking it as prescribed matters.`});
+  const cb=[med(best,p=>p.s.carb>0?p.s.carb:NaN),med(worst,p=>p.s.carb>0?p.s.carb:NaN)];
+  if(cb[1]-cb[0]>=50)items.push({w:(cb[1]-cb[0])/50,t:`Carbs: about ${Math.round(cb[0])} g vs ${Math.round(cb[1])} g.`});
+  const bm=[med(best,p=>p.s.bms),med(worst,p=>p.s.bms)];
+  if(bm[0]-bm[1]>=1)items.push({w:1,t:`Bowel movements: about ${bm[0]} vs ${bm[1]} the day before.`});
+  if(!items.length)return out;
+  out.push(`Your best ${q} mornings (smallest overnight change, last 6 months) vs your worst ${q}:`);
+  items.sort((a,b)=>b.w-a.w).slice(0,4).forEach(x=>out.push(x.t));
+  return out;
+}
+function coachWhyHTML(w){
+  const sec=(title,arr)=>arr&&arr.length?`<div class="why-h">${title}</div><ul>${arr.map(t=>`<li>${cEsc(t)}</li>`).join('')}</ul>`:'';
+  const body=sec('What moved it',w.factors)+sec('Why the range is this wide',w.range)+sec('Tonight',w.tonight)+sec('What your best mornings had in common',w.habits);
+  return body?`<details class="coach-why"><summary>Why, and how to make tomorrow better</summary>${body}<div class="why-foot">Patterns from your own log, not proof of cause. Your care team's plan comes first.</div></details>`:'';
 }
 
 function coachMakeProjection(all,D){

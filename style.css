@@ -1241,3 +1241,13 @@ button.cc-item small { font-size: 10.5px; opacity: 0.85; }
 .goal-add button{padding:10px 16px;border:none;border-radius:10px;background:var(--primary);color:#fff;font-weight:600;font-size:15px;cursor:pointer}
 .goal-chips{margin-bottom:6px}
 .goal-done{margin-top:6px}
+/* projection: why + how to improve */
+.coach-why{margin:6px 0 4px;font-size:13px}
+.coach-why summary{cursor:pointer;color:var(--primary);font-weight:600;list-style:none}
+.coach-why summary::-webkit-details-marker{display:none}
+.coach-why summary::before{content:'▸ '}
+.coach-why[open] summary::before{content:'▾ '}
+.coach-why .why-h{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--text3);margin:8px 0 2px}
+.coach-why ul{margin:0 0 0 16px;padding:0}
+.coach-why li{margin:3px 0;line-height:1.45}
+.coach-why .why-foot{font-size:11.5px;color:var(--text3);margin-top:6px}
